@@ -203,6 +203,15 @@ const SETTLE_RENDERS_MAX = 3;
 const SETTLE_RENDER_GAP_MS = 200;
 
 /**
+ * How long an approved expression may run in the page. A program that never
+ * settles would otherwise hold the lease on his browser until the caller gave
+ * up on it; a bounded run fails the call and leaves the page as it is. The
+ * grant is already spent when the expression starts, so a timed-out run is
+ * refused, never retried.
+ */
+const EVALUATE_RUN_MS = 15_000;
+
+/**
  * How long a press may wait for the focus read before it refuses.
  *
  * The read is one small command over the bridge and answers in milliseconds
@@ -505,6 +514,8 @@ export interface AttachedSessionOptions {
    * evaluates the expression in the page.
    */
   readonly evaluateProbe?: (expression: string) => Promise<unknown>;
+  /** How long an approved expression may run, in milliseconds; defaults to {@link EVALUATE_RUN_MS}. */
+  readonly evaluateMs?: number;
 }
 
 /**
@@ -709,6 +720,7 @@ export async function attachOverBridge(
       ...(options.downloadProbe === undefined ? {} : { downloadProbe: options.downloadProbe }),
       ...(options.snapshotRender === undefined ? {} : { snapshotRender: options.snapshotRender }),
       ...(options.evaluateProbe === undefined ? {} : { evaluateProbe: options.evaluateProbe }),
+      ...(options.evaluateMs === undefined ? {} : { evaluateMs: options.evaluateMs }),
     });
   } catch (error) {
     // Whatever failed, the port must not outlive the refusal: the bridge is
@@ -807,6 +819,8 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #snapshotRender: ((page: Page) => Promise<string>) | undefined;
   /** The injected evaluation — see {@link AttachedSessionOptions.evaluateProbe}. */
   readonly #evaluateProbe: ((expression: string) => Promise<unknown>) | undefined;
+  /** How long an approved expression may run — see {@link EVALUATE_RUN_MS}. */
+  readonly #evaluateMs: number;
   /**
    * When this session last did something that leaves a page part-built: an
    * acting verb ran, `navigate` committed, or the page reported a main-frame
@@ -892,6 +906,7 @@ export class AttachedBrowserSession implements BrowserSession {
     downloadProbe?: (request: DownloadRequest) => Promise<DownloadResult>;
     snapshotRender?: (page: Page) => Promise<string>;
     evaluateProbe?: (expression: string) => Promise<unknown>;
+    evaluateMs?: number;
   }) {
     this.#browser = options.browser;
     this.#bridge = options.bridge;
@@ -909,6 +924,7 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#downloadProbe = options.downloadProbe;
     this.#snapshotRender = options.snapshotRender;
     this.#evaluateProbe = options.evaluateProbe;
+    this.#evaluateMs = options.evaluateMs ?? EVALUATE_RUN_MS;
     // The same eager-name, lazy-create arrangement as `real.ts`, for the same
     // measured reason: an unwired session that never writes must not leave an
     // empty directory behind, and this module still does not know where the
@@ -2045,10 +2061,26 @@ export class AttachedBrowserSession implements BrowserSession {
     }
     this.#logEvaluation(tab, context, host, 'acted');
 
-    const value: unknown =
+    const running: Promise<unknown> =
       this.#evaluateProbe !== undefined
-        ? await this.#evaluateProbe(expression)
-        : await page.evaluate(expression);
+        ? this.#evaluateProbe(expression)
+        : page.evaluate(expression);
+    // A run that outlives the bound may still reject later; nothing reads it then.
+    running.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    const value: unknown = await Promise.race([
+      running,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new AttachedError(
+              'attached.evaluate_timeout',
+              `The expression did not finish within ${String(this.#evaluateMs)} ms, so the call was ended. The approval is spent and the page is left as it is: ask the owner again if the expression should run.`,
+            ),
+          );
+        }, this.#evaluateMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
     let bytes: number;
     try {
       bytes = Buffer.byteLength(JSON.stringify(value) ?? 'undefined', 'utf8');
@@ -2522,6 +2554,8 @@ export class AttachedBrowserSession implements BrowserSession {
     let snapshot = disturbed ? await this.#renderSettled(page) : await this.#render(page);
     let narrowed = find === undefined ? snapshot : filterSnapshot(snapshot, find);
     if (find !== undefined && disturbed && isNoMatchSnapshot(narrowed)) {
+      // A pause first: a retake straight after the settled renders sees what they saw.
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_RENDER_GAP_MS));
       snapshot = await this.#render(page);
       narrowed = filterSnapshot(snapshot, find);
     }

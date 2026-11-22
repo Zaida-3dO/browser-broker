@@ -12,8 +12,10 @@ view is a self-contained HTML file that a command generates and a person opens f
 with the moment it describes (`docs/plans/DECISIONS.md` §13f).
 
 **Every value the service reads is an environment variable with a working default**, so a fresh
-install runs with nothing set; `.env.example` documents the whole set. There is no settings table
-and no configuration surface to write one from.
+install runs with nothing set; `.env.example` documents the whole set. The one exception is the list
+of sites an attached browser may act on: it may also be kept in a file the environment names, read
+afresh on each use, and the environment's own list is the floor when the file is missing or
+unreadable. There is no settings table and no configuration surface to write either from.
 
 Plans live in [`docs/plans/`](docs/plans/): `PLAN.md` (how it works), `SCHEMA.md` (tables, tools,
 commands, configuration, guards), `DECISIONS.md` (why, including what was rejected),

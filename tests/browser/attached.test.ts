@@ -2669,6 +2669,35 @@ test('an evaluate with a grant for its exact text runs once on a listed site, an
   }
 });
 
+test('an approved expression that never settles is ended at the bound, and its grant stays spent', async () => {
+  const ran: string[] = [];
+  const { live: opened } = await liveForEvaluate({
+    evaluateMs: 50,
+    evaluateProbe: (expression) => {
+      ran.push(expression);
+      return new Promise<unknown>(() => undefined);
+    },
+  });
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const context = { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() };
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, context),
+      (error: unknown) =>
+        error instanceof AttachedError && error.rule === 'attached.evaluate_timeout',
+    );
+    assert.deepEqual(ran, [EXPRESSION], 'it started once');
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, context),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.grant_invalid',
+    );
+    assert.equal(ran.length, 1, 'the spent grant ran nothing more');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
 test('the same grant a second time is replayed, and the expression does not run again', async () => {
   const { live: opened, ran, rows } = await liveForEvaluate();
   const { bridge, ext, session } = opened;
