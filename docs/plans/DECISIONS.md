@@ -2552,7 +2552,7 @@ on loopback only, for the life of one lease.
 
 ### Why read-only is enforced at the seam, with the call log as the proof
 
-Every verb that would write to the page — a seed, an expression, a click, a typed value, an injected
+Every verb that would write to the page — a seed, a click, a typed value, an injected
 style, a secret — is refused **inside the session, before the bridge is asked**, so the refusal and
 the absence of the side effect are one fact rather than two promises that can drift. What remains is
 an allow-list, not a deny-list: scroll, hover, and key presses restricted to the keys a person
@@ -2580,12 +2580,13 @@ repository's rejection rule, a refusal that still performed the action is worse 
 
 `evaluate` gets §13m's shape argument and one on top: §13m refuses it on any tab that received a
 secret because the result's shape is the caller's choice; on attached the page itself is not this
-service's either, so a script injected into a page where a person is signed in has no defensible
-answer at all.
+service's either, so a script run in a page where a person is signed in is held to the act list **and**
+to the owner's approval of its exact text (§13q) — never to a vocabulary of permitted expressions.
 
-**The relay door's own limit, owned beside the argv residual.** The service never sends an
-expression, but the relay still forwards `Runtime.evaluate` and `Runtime.callFunctionOn`, because
-the session's fixed reads — the scroll instruction, the focus question — cross it. A raw client
+**The relay door's own limit, owned beside the argv residual.** The service sends a caller's
+expression only past §13q's two fences, but the relay forwards `Runtime.evaluate` and
+`Runtime.callFunctionOn` to any client, because the session's fixed reads — the scroll instruction,
+the focus question — cross it. A raw client
 holding the CDP path could therefore write cookies, storage or a form submission by script; what
 §7.1's `attached.no_cookie_write` closes is the named cookie and storage methods, and the row says
 exactly that rather than promising that nothing writable crosses the port. The doors are about the
@@ -2952,8 +2953,8 @@ honest reason is capability, not freshness:** on a launched lease the caller can
 code in the page through `browser_evaluate` — a `fetch` with that browser's cookies included — so a
 host list on this one verb would fence nothing the lease does not already have, and would fence it
 inconsistently: download fenced, evaluate not, same page, same cookies. On the attached browser
-`evaluate` is refused outright (§13n), so there the site list *is* the difference between reach and
-no reach, and it earns its maintenance cost. The fence is placed exactly where it fences anything.
+an expression is held to the same list and to the owner's approval (§13q), so there the site list
+*is* the difference between reach and no reach, and it earns its maintenance cost. The fence is placed exactly where it fences anything.
 
 ### And the fence is asked again of the host the bytes *arrived* on
 
@@ -2992,6 +2993,109 @@ isolated world (or fetching relay-side), and that is recorded here as the open i
 - **Attached completions ride the gated browser job**, exactly as §13n's reads and §13o's acts did:
   the fake relay proves the refusals, the crossings and the saved file; the real attached browser owes
   the performed download.
+
+## 13q. The act list is read at each decision, and an expression needs the owner (2026-11-22)
+
+**The need:** two things an operator wants that a list read once at startup cannot give. An
+operator who decides one more site may be acted on should not have to end every running session to
+say so; and a caller sometimes needs a fact about a page that only a script can read, on a browser
+where a script is the most powerful thing it could be asked to run.
+
+### Why the list is a file, read each time it is asked
+
+A spawned service is handed its environment when its caller starts it, and no edit to a launcher
+or an environment file reaches a process that is already running. So a list that must change
+without a restart has to live somewhere the process looks again. The options, and why this one:
+
+- **A file the operator edits.** Read again at each decision, it needs no tool and no restart, and
+  the only thing that can change it is something that can write to it.
+- **A tool that reloads the list.** Rejected: it is a surface an agent can reach, and this list is
+  the fence the agent is held inside (§13o). A fence the fenced party can ask to be moved is a
+  suggestion.
+- **Parsing the launcher.** Rejected: a launcher is a program in whatever shell its host runs, and
+  reading hosts out of one is a guess about text nobody promised to keep stable.
+
+**The file adds to the environment variable and never lowers it.** The variable is the floor, so
+an operator can always say "these sites, whatever the file holds", and a mistake in the file can
+only fail to add. **A file that is missing, unreadable, too large or holds one malformed line
+contributes nothing at all** — not its good lines. Taking the lines above the typo would make the
+fence depend on where somebody stopped typing, and a fence that widens on a typo is the one failure
+this must not have. The same strictness the variable has at startup applies (one parser, so the two
+spellings cannot drift), and the first bad line's number is logged once per state of the file —
+never the line's content and never the path, and not once per call, which would be a line per
+tool call.
+
+The cost is one `stat` per decision. The file is parsed again only when its modification time,
+change time or size is not what the last parse saw; there is no watcher and no timer, so nothing
+runs between decisions. Every door — the service's, the session's, the download's two — asks for the
+list **at its own moment** and holds no copy across calls. Two doors in one call can therefore read
+the file at different moments and disagree. Both directions land safely: the service door refusing
+what the session would have allowed is a refusal with a ledger row, and the service door allowing
+what the session then refuses is the session's own denial row. Neither widens a second door
+silently.
+
+**The trust note.** The file is as trusted as the environment: whoever can write it can widen the
+fence. It belongs where the agent cannot write — the same advisory-versus-boundary line §13o draws
+for the grant secret, and for the same reason.
+
+### Why an expression is held to two fences and recorded whole
+
+An expression is a program. On an attached browser it runs in a person's signed-in session and can
+read everything the page can read, which makes it the verb where "what exactly was run" matters
+most and where a list of permitted words matters least: §3.10 rejected a vocabulary for launched
+browsers on the argument that every measurement nobody guessed becomes a screenshot, and that
+argument is no weaker here. So the control is not on the content.
+
+1. **The site.** The page's host is on the act list, asked at the service door against the address
+   the tab last *arrived* at and again at the session against the page's own address. An empty
+   list or a page off it answers `attached.no_evaluate`, with or without a grant: an approval cannot
+   widen the fence it is checked against, and an off-list refusal does not spend the grant.
+2. **The owner.** The call carries a grant for **this exact expression**: the §13o grant over the
+   lease, an empty ref and an empty name (an expression names no control), the page's host, the verb
+   `evaluate` and the SHA-256 of the expression exactly as sent — no trimming, no normalising, so a
+   grant for one spelling is not a grant for another. The owner approves text they can read, shown
+   whole within the expression bound. An agent's call carries none and is answered
+   `attached.needs_owner` at the service door, before any `allow` row, tab or browser work; its
+   sentence names no tool, because nothing an agent can call gives that approval. The grant is
+   verified and **spent before** the expression runs: a lost grant costs a re-ask, an unspent one
+   would cost a second run on one approval.
+3. **The record.** The ledger carries the expression text on the `allow` row and on every `deny` row
+   for an attached evaluate, capped at the expression bound the call was already held to. It can
+   contain page data, or a secret the agent pasted into it; the rule that refuses stored-secret
+   sentinels still runs first and catches only those. The text is recorded because the ledger is
+   the answer to "what ran in that session", and an unrecorded program is not answerable.
+
+**What this does not close, said rather than glossed.** The owner sees the code, not what it
+returns; the result flows to the agent. An approval is therefore an approval of a program's *text*,
+and an owner who approves a program that prints a credential has approved printing it. The grant
+secret is a boundary only where the agent cannot read it (§13o). And the relay still forwards
+`Runtime.evaluate` to a client that holds the protocol path (§13n's relay-door note); this decision
+governs the commands the service speaks.
+
+### A read just after the page moved
+
+A snapshot taken the moment an acting verb, a navigation commit or a page-reported navigation
+returns can be of a page that has not finished drawing, and `find` is a pure filter: its "no match"
+is only as good as the render under it. So inside a short window after any of those the session
+waits (bounded) for the document to report itself parsed and renders until two consecutive renders
+agree, at most three; a `find` that still matches nothing is retaken **once** before the miss is
+written, because two renders that agree on a half-built page are agreement and not completeness.
+Outside the window a read renders exactly once, and a page that really lacks the text still says so.
+The waits and the render count are bounded for the reason every wait over this bridge is: an
+unbounded one holds a lease on a person's browser.
+
+### Rejected
+
+- **A tool that reloads or edits the list.** An agent-reachable surface for the fence.
+- **A file that overrides the variable when set.** A bad file would then lower the floor.
+- **Taking the valid lines of a partly malformed file.** The fence would depend on where somebody
+  stopped typing.
+- **A watcher or a timer.** Nothing needs to run between decisions, and a stat at the decision is
+  the freshest answer there is.
+- **Word tables or rules on an expression's content.** The approval of the exact text is the
+  control; a table would teach a reader that a hole is closed when it is not.
+- **Showing the owner the result before the agent has it.** The result's shape is the expression's
+  choice and the agent is the caller; the residual above is the honest statement of it.
 
 ## 14. Still open
 
