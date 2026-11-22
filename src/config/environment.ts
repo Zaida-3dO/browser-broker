@@ -12,7 +12,10 @@ import { resolveRealPath } from '../store/network-path.ts';
  * `SCHEMA.md` §6.3: "One snapshot of the environment per process, read at
  * the start and used throughout, so every rule inside one operation sees one
  * configuration." There is no cache to go stale and no re-check to schedule,
- * because a process lives for one session.
+ * because a process lives for one session. The one value that is not part of
+ * the snapshot is the *contents* of the act-site file `BROKER_ATTACHED_ACT_SITES_FILE`
+ * names: the path is read here, and the hosts in it are asked for at each
+ * decision (`src/config/act-sites.ts`).
  *
  * Row #9 turns this into the full registry with the walk test that asserts
  * `.env.example` lists every declared variable. Row #3 declares the three
@@ -568,6 +571,27 @@ const DECLARATIONS = [
   },
   {
     /**
+     * A file of further act-site hosts, **read again on every decision**
+     * (`src/config/act-sites.ts`).
+     *
+     * The spawned service's environment is fixed when its caller starts it,
+     * so a list edited there takes a restart to reach anything already
+     * running. A file the operator edits takes effect on the next claim or
+     * act: the entries are **added** to `BROKER_ATTACHED_ACT_SITES`, which
+     * stays the floor a bad file cannot lower. A file that is missing,
+     * unreadable or holds one malformed line contributes nothing and the
+     * floor still applies — fail closed, never wider.
+     *
+     * The path is the only part read at startup; the file's contents are not,
+     * and its absence is not a startup refusal (the file may be created
+     * later). It is as trusted as the environment itself — whoever can write
+     * it can widen the fence — so it belongs where the agent cannot write.
+     */
+    key: 'BROKER_ATTACHED_ACT_SITES_FILE',
+    kind: 'optional-path',
+  },
+  {
+    /**
      * The signing secret for owner grants (§3.5's consequential-step seam).
      *
      * The operator side mints a one-time token for one exact step
@@ -756,6 +780,14 @@ export interface Environment {
    * Shape-checked at startup; interpreted by `src/attach/gate.ts`.
    */
   readonly attachedActSites: readonly string[];
+  /**
+   * The file of further act-site hosts, or `undefined` when unset (the list is
+   * then exactly {@link attachedActSites}). Only the path is read here; the
+   * contents are read by `src/config/act-sites.ts` on every decision, so an
+   * edit takes effect without a restart. Optional so a caller that builds an
+   * environment by hand and names no file reads as unset.
+   */
+  readonly attachedActSitesFile?: string;
   /**
    * The owner-grant signing secret, or `undefined` when unset — unset means
    * the grant seam is **inert**: a grant-bearing call is refused exactly as
@@ -1233,13 +1265,24 @@ function readHostList(
       `${declaration.key} is set but is not a readable value: it contains a null byte. Expected ${declaration.unit}.`,
     );
   }
+  return parseHostEntries(declaration.key, declaration.unit, raw);
+}
+
+/**
+ * The comma-separated entries of one host-list value, each checked for shape.
+ *
+ * Exported so the act-site file is read by **the same rules** as the variable
+ * it adds to — one spelling of "a legal host pattern", not two that drift.
+ * `label` names what is being read in a refusal's sentence.
+ */
+export function parseHostEntries(label: string, unit: string, raw: string): readonly string[] {
   const entries: string[] = [];
   for (const part of raw.split(',')) {
     const entry = part.trim();
     if (entry === '') {
       throw new StartupRefusal(
         'config.value_readable',
-        `${declaration.key} has an empty entry${raw.startsWith(',') || raw.endsWith(',') ? ' (a leading or trailing comma counts as one)' : ''}. Expected ${declaration.unit}; each entry is a host like example.com or a wildcard like *.example.com.`,
+        `${label} has an empty entry${raw.startsWith(',') || raw.endsWith(',') ? ' (a leading or trailing comma counts as one)' : ''}. Expected ${unit}; each entry is a host like example.com or a wildcard like *.example.com.`,
       );
     }
     const host = entry.toLowerCase().startsWith('*.') ? entry.slice(2) : entry;
@@ -1247,11 +1290,11 @@ function readHostList(
       !host
         .toLowerCase()
         .split('.')
-        .every((label) => HOST_LABEL.test(label))
+        .every((hostLabel) => HOST_LABEL.test(hostLabel))
     ) {
       throw new StartupRefusal(
         'config.value_readable',
-        `${declaration.key} contains "${entry}", which is not a host pattern. Each entry is a host like example.com — letters, digits and hyphens in dot-separated labels — or the same with a leading "*." to cover every subdomain. Ports, paths, schemes and wildcards inside a label are not hosts.`,
+        `${label} contains "${entry}", which is not a host pattern. Each entry is a host like example.com — letters, digits and hyphens in dot-separated labels — or the same with a leading "*." to cover every subdomain. Ports, paths, schemes and wildcards inside a label are not hosts.`,
       );
     }
     entries.push(entry);
@@ -1506,6 +1549,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
   const attachedExtensionId = getOptionalToken('BROKER_ATTACHED_EXTENSION_ID');
   const attachedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
   const attachedActSites = getList('BROKER_ATTACHED_ACT_SITES');
+  const attachedActSitesFile = getOptional('BROKER_ATTACHED_ACT_SITES_FILE');
   const ownerGrantSecret = getOptionalToken('BROKER_OWNER_GRANT_SECRET');
 
   // **The extension id is checked here, not at connect.** It has a shape,
@@ -1628,6 +1672,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     attachedExtensionId,
     attachedToken,
     attachedActSites,
+    ...(attachedActSitesFile === undefined ? {} : { attachedActSitesFile }),
     ownerGrantSecret,
     browserPaths,
   };

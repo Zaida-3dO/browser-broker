@@ -132,6 +132,10 @@ test('every variable this build declares is the set below, and no other', () => 
     // refusals are tested in `browsers.test.ts`; the act-site list's shape
     // refusals below.
     'BROKER_ATTACHED_ACT_SITES',
+    // The one file read while the service runs — a list of hosts, added to
+    // the variable above. Only its path is read here (`act-sites.test.ts`
+    // owns the file's behaviour).
+    'BROKER_ATTACHED_ACT_SITES_FILE',
     'BROKER_ATTACHED_BROWSERS',
     'BROKER_ATTACHED_EXTENSION_ID',
     'BROKER_ATTACHED_TABS',
@@ -414,4 +418,36 @@ test('.env.example lists every declared variable with its default', () => {
       `${key} has no stated default in .env.example`,
     );
   }
+});
+
+test('the act-site file defaults unset, and a set path is resolved without being opened', () => {
+  // Unset: the list is exactly the variable. Set: only the path is read at
+  // startup, so a file that does not exist yet is not a startup refusal —
+  // the file may be created after the service is started.
+  assert.equal(
+    readEnvironment({ env: {}, homedir: home, platform: 'linux' }).attachedActSitesFile,
+    undefined,
+  );
+  const environment = readEnvironment({
+    env: { BROKER_ATTACHED_ACT_SITES_FILE: 'a-file-that-is-not-there.txt' },
+    homedir: home,
+    platform: 'linux',
+  });
+  assert.equal(environment.attachedActSitesFile, path.resolve('a-file-that-is-not-there.txt'));
+});
+
+test('an act-site file that is set but empty refuses, naming the variable', () => {
+  assert.throws(
+    () =>
+      readEnvironment({
+        env: { BROKER_ATTACHED_ACT_SITES_FILE: '  ' },
+        homedir: home,
+        platform: 'linux',
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof StartupRefusal);
+      assert.match(error.message, /BROKER_ATTACHED_ACT_SITES_FILE/);
+      return true;
+    },
+  );
 });

@@ -11,8 +11,10 @@
 // write to his page runs only when `src/attach/gate.ts` says so — the site
 // fence, the field guards, the repeat window and the owner grant, all decided
 // **before the bridge is asked**, so the refusal and the absence of the side
-// effect are the same fact rather than two promises that can drift. Seeding,
-// expressions and full-page captures are refused outright, list or no list.
+// effect are the same fact rather than two promises that can drift. An
+// expression is held to the site fence and to the owner's approval of that
+// exact text (`decideEvaluate`). Seeding and full-page captures are refused
+// outright, list or no list.
 //
 // ── Why the handle names the extension's tab, not the CDP target ──────────
 //
@@ -62,6 +64,8 @@ import {
   createGrantRegistry,
   decide,
   decideDownload,
+  decideEvaluate,
+  evaluateGrantTuple,
   grantValueDigest,
   isConsequentialText,
   modifierTokensOf,
@@ -69,8 +73,10 @@ import {
   type ActTarget,
   type GateDecision,
   type GrantState,
+  type GrantTuple,
   type OwnerGrantRegistry,
 } from '../attach/gate.ts';
+import type { ActSiteSource } from '../config/act-sites.ts';
 import { connect } from '../attach/session.ts';
 import type { AttachedBridge } from '../attach/session.ts';
 import { openConnectPage } from '../attach/connect-launcher.ts';
@@ -172,7 +178,7 @@ const SNAPSHOT_RENDER_MS = 15_000;
  *
  * A click, a typed value, a navigation commit: each leaves the page part-built
  * for a moment — a document that has committed and not yet drawn, a client
- * render that has removed the old tree and not yet added the new one. A render
+ * render that has dropped the previous tree and not yet added the new one. A render
  * taken in that moment is a true picture of a page nobody is meant to read,
  * and a `find` run over it answers "no match" for a line that arrives a few
  * hundred milliseconds later. The window is the span in which a render is not
@@ -424,11 +430,13 @@ export interface AttachedSessionOptions {
    */
   readonly focusProbe?: () => Promise<readonly FocusChainElement[]>;
   /**
-   * The act-site list (`BROKER_ATTACHED_ACT_SITES`). **Empty by default,
-   * which is acting off** — the read-only posture stands and every acting
-   * verb refuses as it always did.
+   * The act-site list (`BROKER_ATTACHED_ACT_SITES`, plus the hosts of its
+   * file): an array, or an {@link ActSiteSource} the session asks at each
+   * decision so an edit reaches the next act. **Empty by default, which is
+   * acting off** — the read-only posture stands and every acting verb
+   * refuses as it always did.
    */
-  readonly attachedActSites?: readonly string[];
+  readonly attachedActSites?: ActSiteSource | readonly string[];
   /**
    * The owner-grant signing secret (`BROKER_OWNER_GRANT_SECRET`). Passed to
    * {@link verifyOwnerGrant} for the one tuple the current call presents;
@@ -488,6 +496,15 @@ export interface AttachedSessionOptions {
    * renders the page itself, bounded by {@link SNAPSHOT_RENDER_MS}.
    */
   readonly snapshotRender?: (page: Page) => Promise<string>;
+  /**
+   * What an approved `evaluate` runs — injected on {@link focusProbe}'s seam
+   * convention: the fake relay cannot complete the page evaluate, and the
+   * grant gate's allow branch has to be provable anyway. Handed the
+   * expression exactly as the caller sent it, and only ever called after the
+   * site fence and the owner grant have both said yes. Absent, the session
+   * evaluates the expression in the page.
+   */
+  readonly evaluateProbe?: (expression: string) => Promise<unknown>;
 }
 
 /**
@@ -691,6 +708,7 @@ export async function attachOverBridge(
         : { focusHoldsProbe: options.focusHoldsProbe }),
       ...(options.downloadProbe === undefined ? {} : { downloadProbe: options.downloadProbe }),
       ...(options.snapshotRender === undefined ? {} : { snapshotRender: options.snapshotRender }),
+      ...(options.evaluateProbe === undefined ? {} : { evaluateProbe: options.evaluateProbe }),
     });
   } catch (error) {
     // Whatever failed, the port must not outlive the refusal: the bridge is
@@ -740,8 +758,12 @@ export class AttachedBrowserSession implements BrowserSession {
 
   // ── Acting state (S2) ───────────────────────────────────────────────────
 
-  /** `BROKER_ATTACHED_ACT_SITES`, read once at construction. Empty is acting off. */
-  readonly #actSites: readonly string[];
+  /**
+   * The act-site list, **asked at each decision** — see {@link ActSiteSource}.
+   * Empty is acting off. A list handed in as an array is a source that never
+   * changes.
+   */
+  readonly #actSites: ActSiteSource;
   /** `BROKER_OWNER_GRANT_SECRET`, held only to verify against. Never logged, never echoed. */
   readonly #grantSecret: string | undefined;
   /** The `attached_actions` sink, when the wiring injected one. */
@@ -783,6 +805,8 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #downloadProbe: ((request: DownloadRequest) => Promise<DownloadResult>) | undefined;
   /** The injected render — see {@link AttachedSessionOptions.snapshotRender}. */
   readonly #snapshotRender: ((page: Page) => Promise<string>) | undefined;
+  /** The injected evaluation — see {@link AttachedSessionOptions.evaluateProbe}. */
+  readonly #evaluateProbe: ((expression: string) => Promise<unknown>) | undefined;
   /**
    * When this session last did something that leaves a page part-built: an
    * acting verb ran, `navigate` committed, or the page reported a main-frame
@@ -858,7 +882,7 @@ export class AttachedBrowserSession implements BrowserSession {
     context: BrowserContext;
     outputDirectory?: string;
     focusProbe?: () => Promise<readonly FocusChainElement[]>;
-    attachedActSites?: readonly string[];
+    attachedActSites?: ActSiteSource | readonly string[];
     ownerGrantSecret?: string;
     actionLog?: (entry: AttachedActionLogEntry) => void;
     elementFactsProbe?: (ref: string) => Promise<ActTarget | null>;
@@ -867,13 +891,15 @@ export class AttachedBrowserSession implements BrowserSession {
     focusHoldsProbe?: (locator: Locator) => Promise<boolean>;
     downloadProbe?: (request: DownloadRequest) => Promise<DownloadResult>;
     snapshotRender?: (page: Page) => Promise<string>;
+    evaluateProbe?: (expression: string) => Promise<unknown>;
   }) {
     this.#browser = options.browser;
     this.#bridge = options.bridge;
     this.#connection = options.connection;
     this.#context = options.context;
     this.#focusProbe = options.focusProbe;
-    this.#actSites = options.attachedActSites ?? [];
+    const sites = options.attachedActSites ?? [];
+    this.#actSites = typeof sites === 'function' ? sites : () => sites;
     this.#grantSecret = options.ownerGrantSecret;
     this.#actionLog = options.actionLog;
     this.#elementFactsProbe = options.elementFactsProbe;
@@ -882,6 +908,7 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#focusHoldsProbe = options.focusHoldsProbe;
     this.#downloadProbe = options.downloadProbe;
     this.#snapshotRender = options.snapshotRender;
+    this.#evaluateProbe = options.evaluateProbe;
     // The same eager-name, lazy-create arrangement as `real.ts`, for the same
     // measured reason: an unwired session that never writes must not leave an
     // empty directory behind, and this module still does not know where the
@@ -1116,7 +1143,7 @@ export class AttachedBrowserSession implements BrowserSession {
       ...(request.action === 'press' ? { value: request.value } : {}),
       stage: 'fence',
       pageHasSecretField: false,
-      actSites: this.#actSites,
+      actSites: this.#actSites(),
     });
     if (preflight.decision !== 'allow' && preflight.decision !== 'attached.act_site_off_list') {
       this.#logAction(tab, request, context, '', undefined, preflight.decision);
@@ -1316,7 +1343,7 @@ export class AttachedBrowserSession implements BrowserSession {
       ...(request.action === 'press' ? { value: request.value } : {}),
       stage: 'fence',
       pageHasSecretField: false,
-      actSites: this.#actSites,
+      actSites: this.#actSites(),
     });
     if (fence.decision !== 'allow') {
       this.#logAction(tab, request, context, host, undefined, fence.decision);
@@ -1390,7 +1417,7 @@ export class AttachedBrowserSession implements BrowserSession {
         pageHasSecretField,
         ...(grant === undefined ? {} : { grant }),
         repeatAfterNavigation,
-        actSites: this.#actSites,
+        actSites: this.#actSites(),
       });
 
     if (request.action === 'fill_form') {
@@ -1522,32 +1549,46 @@ export class AttachedBrowserSession implements BrowserSession {
   ): GrantState | undefined {
     if (context?.ownerGrant === undefined) return undefined;
     if (refs.length > 1) return undefined;
-    const ref = refs[0] ?? '';
-    const at = context.ownerGrant.lastIndexOf('.');
-    let tag = context.ownerGrant;
+    return this.#verifyGrant(context.ownerGrant, (issuedAtSeconds) => ({
+      leaseKey: context.leaseKey,
+      ref: refs[0] ?? '',
+      accessibleName: control?.accessibleName ?? '',
+      urlHost: host,
+      issuedAtSeconds,
+      // The grant answers one verb carrying one value: approving "click
+      // Pay" is not approving a `type` of a different amount into the
+      // same ref.
+      verb: request.action,
+      valueDigest: grantValueDigest('value' in request ? request.value : undefined),
+    }));
+  }
+
+  /**
+   * Verify one carried token against the tuple the **current call** builds —
+   * the one place a token is parsed and spent, shared by the acting verbs
+   * and `evaluate` so both read the wire form the same way and spend from the
+   * same registry.
+   *
+   * The wire form is `<issued-at-seconds>.<base64url tag>`; a token with no
+   * parseable stamp verifies against issued-at `0`, which
+   * {@link verifyOwnerGrant} reads as expired at best and forged at worst —
+   * malformed input is never a partial pass.
+   */
+  #verifyGrant(token: string, tupleFor: (issuedAtSeconds: number) => GrantTuple): GrantState {
+    const at = token.lastIndexOf('.');
+    let tag = token;
     let issuedAtSeconds = 0;
     if (at > 0) {
-      const stamped = Number(context.ownerGrant.slice(0, at));
+      const stamped = Number(token.slice(0, at));
       if (Number.isSafeInteger(stamped) && stamped >= 0) {
-        tag = context.ownerGrant.slice(at + 1);
+        tag = token.slice(at + 1);
         issuedAtSeconds = stamped;
       }
     }
     const verdict = verifyOwnerGrant(
       tag,
       this.#grantSecret,
-      {
-        leaseKey: context.leaseKey,
-        ref,
-        accessibleName: control?.accessibleName ?? '',
-        urlHost: host,
-        issuedAtSeconds,
-        // The grant answers one verb carrying one value: approving "click
-        // Pay" is not approving a `type` of a different amount into the
-        // same ref.
-        verb: request.action,
-        valueDigest: grantValueDigest('value' in request ? request.value : undefined),
-      },
+      tupleFor(issuedAtSeconds),
       Math.floor(Date.now() / 1_000),
       this.#grants,
     );
@@ -1842,6 +1883,34 @@ export class AttachedBrowserSession implements BrowserSession {
   }
 
   /**
+   * One audit row for one evaluate decision, when the caller identified
+   * itself. No ref and no control name: an expression names neither, and the
+   * text itself lives in the service's ledger row, where it is bounded.
+   */
+  #logEvaluation(
+    tab: TabHandle,
+    context: AttachedActContext | undefined,
+    host: string,
+    outcome: string,
+  ): void {
+    if (context === undefined || this.#actionLog === undefined) return;
+    try {
+      this.#actionLog({
+        claimId: context.claimId,
+        driverTabId: tab.driverTabId,
+        verb: 'evaluate',
+        ref: undefined,
+        accessibleName: undefined,
+        host,
+        outcome,
+      });
+    } catch {
+      // As in {@link #logAction}: a busy store must not turn a decision that
+      // was made into an error the caller would retry.
+    }
+  }
+
+  /**
    * The artefacts, written the way `real.ts` writes them.
    *
    * Console and network come from the same at-name-time listeners and cookies
@@ -1916,26 +1985,77 @@ export class AttachedBrowserSession implements BrowserSession {
   }
 
   /**
-   * **No expression runs in his browser.** Not a bounded read, not a read of
-   * `document.title`: an expression is a program, the position §9.4 measured
-   * being abused, and on a browser that holds his session it is the worst
-   * place in this design to put one. The refusal is a constant, not a
-   * parameter — there is no expression that turns it off.
+   * An expression runs in his browser **only on a listed site and only with
+   * the owner's approval of this exact text.** An expression is a program,
+   * and on a browser that holds his session it can read everything the page
+   * can — so it is held to the two fences a consequential click is held to,
+   * decided here, before the page is asked anything (`decideEvaluate`,
+   * `DECISIONS.md` §13q):
+   *
+   * 1. the page's own host is on the act list, asked of the page as it is
+   *    **now** (the service decided against the address the store recorded;
+   *    a page that moved in between is a different site). An off-list page
+   *    never spends a grant;
+   * 2. the call carries a grant minted for this lease, this host, the verb
+   *    `evaluate` and the digest of **this expression exactly as sent**. The
+   *    grant is verified and spent here, before the evaluation, so a replay
+   *    and a retargeted token are both refused, and a run that then fails
+   *    still costs the operator a re-mint rather than leaving a second run
+   *    on one approval.
+   *
+   * Every decision lands one action-log row (verb `evaluate`, the rule or
+   * `acted`), and the evaluation is reached only after it. `context` is the
+   * same caller-side half the acting verbs take; absent, the seam is
+   * unengaged and the answer is `attached.needs_owner`.
    */
-  evaluate(tab: TabHandle, expression: string): Promise<EvaluationResult> {
-    if (!this.#ownsTab(tab)) {
-      return Promise.reject(this.#foreignRefusal());
+  async evaluate(
+    tab: TabHandle,
+    expression: string,
+    context?: AttachedActContext,
+  ): Promise<EvaluationResult> {
+    this.#requireOurs(tab);
+    const page = this.#page(tab);
+    const host = hostOf(page.url());
+    const actSites = this.#actSites();
+
+    const fence = decideEvaluate({ siteHost: host, actSites, stage: 'fence' });
+    if (fence.decision !== 'allow') {
+      this.#logEvaluation(tab, context, host, fence.decision);
+      throw new AttachedError(fence.decision, fence.message);
     }
-    return Promise.reject(
-      new AttachedError(
-        'attached.no_evaluate',
-        `Nothing is evaluated in an attached browser${
-          expression.length > 0
-            ? ` — the ${String(expression.length)}-character expression was refused at the door and never sent`
-            : ''
-        }. An expression is a program, and this browser belongs to a person whose session it could reach.`,
-      ),
-    );
+    const grant =
+      context?.ownerGrant === undefined
+        ? undefined
+        : this.#verifyGrant(context.ownerGrant, (issuedAtSeconds) =>
+            evaluateGrantTuple({
+              leaseKey: context.leaseKey,
+              urlHost: host,
+              issuedAtSeconds,
+              expression,
+            }),
+          );
+    const decision = decideEvaluate({
+      siteHost: host,
+      actSites,
+      ...(grant === undefined ? {} : { grant }),
+    });
+    if (decision.decision !== 'allow') {
+      this.#logEvaluation(tab, context, host, decision.decision);
+      throw new AttachedError(decision.decision, decision.message);
+    }
+    this.#logEvaluation(tab, context, host, 'acted');
+
+    const value: unknown =
+      this.#evaluateProbe !== undefined
+        ? await this.#evaluateProbe(expression)
+        : await page.evaluate(expression);
+    let bytes: number;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(value) ?? 'undefined', 'utf8');
+    } catch {
+      bytes = 0;
+    }
+    return { value, bytes };
   }
 
   /**
@@ -2035,7 +2155,7 @@ export class AttachedBrowserSession implements BrowserSession {
     const decision = decideDownload({
       pageHost: hostOf(page.url()),
       fileHost: hostOf(request.url),
-      actSites: this.#actSites,
+      actSites: this.#actSites(),
     });
     if (decision.decision !== 'allow') {
       throw new AttachedError(decision.decision, decision.message);
@@ -2070,7 +2190,7 @@ export class AttachedBrowserSession implements BrowserSession {
     const arrived = decideDownload({
       pageHost: hostOf(page.url()),
       fileHost: hostOf(fetched.finalUrl),
-      actSites: this.#actSites,
+      actSites: this.#actSites(),
     });
     if (arrived.decision !== 'allow') {
       throw new AttachedError(arrived.decision, `${arrived.message} Nothing was saved.`);
@@ -2367,7 +2487,7 @@ export class AttachedBrowserSession implements BrowserSession {
         verb: 'dialog',
         stage: 'fence',
         pageHasSecretField: false,
-        actSites: this.#actSites,
+        actSites: this.#actSites(),
       });
       if (fence.decision !== 'allow' || isConsequentialText(dialog.message())) return;
       const answered = disposition.accept
@@ -2501,4 +2621,23 @@ export function actAttached(
   return session instanceof AttachedBrowserSession
     ? session.act(tab, request, secrets, context)
     : session.act(tab, request, secrets);
+}
+
+/**
+ * The one call the evaluate operation's after-commit closure makes — the
+ * counterpart of {@link actAttached}, for the same reason: the seam's
+ * `evaluate` takes no caller context, and the owner-grant seam must not widen
+ * it for the sessions that have no use for one. An attached session gets the
+ * grant and the claim identity; every other session is handed exactly the call
+ * it has always gotten.
+ */
+export function evaluateAttached(
+  session: BrowserSession,
+  tab: TabHandle,
+  expression: string,
+  context: AttachedActContext | undefined,
+): Promise<EvaluationResult> {
+  return session instanceof AttachedBrowserSession
+    ? session.evaluate(tab, expression, context)
+    : session.evaluate(tab, expression);
 }

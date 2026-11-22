@@ -672,7 +672,8 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     description:
       'Evaluate an expression in the page and get its value back. For a fact about the page that ' +
       'the snapshot does not carry. The length limit is on the expression source, not on data it ' +
-      'fetches or moves — a short expression can drive a file upload of any size. ' +
+      'fetches or moves — a short expression can drive a file upload of any size. On an ' +
+      'attached browser the owner must approve the exact expression first. ' +
       ANIMATION_SUPPRESSION_CAVEAT,
     arguments: [
       LEASE_KEY,
@@ -683,6 +684,18 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         description:
           'The expression. Bounded in length; an over-long one is refused. The bound is on this ' +
           'source text, not on data the expression fetches or moves.',
+      },
+      // The same operator-side retry carrier `browser_act` declares, for the
+      // same reason: an expression on an attached browser answers
+      // `attached.needs_owner` until the owner has approved this exact text.
+      {
+        name: 'owner_grant',
+        type: 'string',
+        required: false,
+        description:
+          'A one-time owner grant for this exact expression on an attached browser, supplied ' +
+          'only by the operator side when retrying what the owner approved. Leaving it out is ' +
+          'normal.',
       },
     ],
   },

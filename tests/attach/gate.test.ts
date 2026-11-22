@@ -13,12 +13,15 @@ import {
   createGrantRegistry,
   decide,
   decideDownload,
+  decideEvaluate,
+  evaluateGrantTuple,
   grantValueDigest,
   isConsequentialText,
   modifierTokensOf,
   parseKey,
   verifyOwnerGrant,
   type ActTarget,
+  type GateRefusal,
   type GrantTuple,
   type GrantVerdict,
   type PageAction,
@@ -1581,5 +1584,213 @@ test('free text goes through the same table: a dialog message, an option label',
   }
   for (const text of ['Do you want to continue?', 'Cancellation policy', undefined, '']) {
     assert.equal(isConsequentialText(text), false, String(text));
+  }
+});
+
+// ── The evaluate gate ──────────────────────────────────────────────────────
+//
+// An expression is held to the site fence and to the owner's approval of its
+// exact text. Pure, so the rejection rows assert the name and the sentence;
+// that no browser was reached is the same structural fact the acting gate's
+// rows rest on — there is no seam on this function to reach one through.
+
+interface EvaluateRow {
+  readonly name: string;
+  readonly siteHost: string;
+  readonly sites?: readonly string[];
+  readonly grant?: Parameters<typeof decideEvaluate>[0]['grant'];
+  readonly stage?: 'fence' | 'full';
+  readonly expect: 'allow' | GateRefusal;
+  /** A phrase the refusal sentence must carry. */
+  readonly says?: string;
+  /** A phrase it must NOT carry. */
+  readonly never?: string;
+}
+
+const evaluateRows: EvaluateRow[] = [
+  {
+    name: 'a listed site with a verified grant is allowed',
+    siteHost: 'example.com',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'allow',
+  },
+  {
+    name: 'the host is compared case-folded',
+    siteHost: 'EXAMPLE.com',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'allow',
+  },
+  {
+    name: 'a wildcard subdomain is covered',
+    siteHost: 'a.news.example.org',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'allow',
+  },
+  {
+    name: 'the apex of a wildcarded domain is not covered, grant or no grant',
+    siteHost: 'news.example.org',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'attached.no_evaluate',
+  },
+  {
+    name: 'an empty list is refused outright, even with a verified grant',
+    siteHost: 'example.com',
+    sites: [],
+    grant: { present: true, verdict: 'valid' },
+    expect: 'attached.no_evaluate',
+    says: 'BROKER_ATTACHED_ACT_SITES_FILE',
+  },
+  {
+    name: 'a site off the list is refused, even with a verified grant',
+    siteHost: 'example.net',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'attached.no_evaluate',
+    says: 'not in BROKER_ATTACHED_ACT_SITES',
+  },
+  {
+    name: 'a page with no host read is on no list',
+    siteHost: '',
+    grant: { present: true, verdict: 'valid' },
+    expect: 'attached.no_evaluate',
+  },
+  {
+    name: 'a listed site and no grant asks the owner, and names no tool to call',
+    siteHost: 'example.com',
+    expect: 'attached.needs_owner',
+    says: 'exact text',
+    never: 'browser_sign_in',
+  },
+  {
+    name: 'a forged grant is refused outright',
+    siteHost: 'example.com',
+    grant: { present: true, verdict: 'forged' },
+    expect: 'attached.grant_invalid',
+    says: 'forged',
+  },
+  {
+    name: 'an expired grant is refused outright',
+    siteHost: 'example.com',
+    grant: { present: true, verdict: 'expired' },
+    expect: 'attached.grant_invalid',
+    says: 'expired',
+  },
+  {
+    name: 'a replayed grant is refused outright',
+    siteHost: 'example.com',
+    grant: { present: true, verdict: 'replayed' },
+    expect: 'attached.grant_invalid',
+    says: 'replayed',
+  },
+  {
+    name: 'a grant carried where no secret is configured is never an allow',
+    siteHost: 'example.com',
+    grant: { present: true, verdict: 'no_secret' },
+    expect: 'attached.no_grant',
+  },
+  {
+    name: 'a grant seam engaged with nothing in it is never an allow',
+    siteHost: 'example.com',
+    grant: { present: false },
+    expect: 'attached.no_grant',
+  },
+  {
+    name: 'the fence stage asks the site question only: a listed site passes without a grant',
+    siteHost: 'example.com',
+    stage: 'fence',
+    expect: 'allow',
+  },
+  {
+    name: 'the fence stage still refuses an off-list site',
+    siteHost: 'example.net',
+    stage: 'fence',
+    expect: 'attached.no_evaluate',
+  },
+  {
+    name: 'the fence stage still refuses an empty list',
+    siteHost: 'example.com',
+    sites: [],
+    stage: 'fence',
+    expect: 'attached.no_evaluate',
+  },
+];
+
+for (const row of evaluateRows) {
+  test(`decideEvaluate: ${row.name}`, () => {
+    const decision = decideEvaluate({
+      siteHost: row.siteHost,
+      actSites: row.sites ?? SITES,
+      ...(row.grant === undefined ? {} : { grant: row.grant }),
+      ...(row.stage === undefined ? {} : { stage: row.stage }),
+    });
+    assert.equal(decision.decision, row.expect);
+    if (decision.decision === 'allow') return;
+    if (row.says !== undefined) assert.ok(decision.message.includes(row.says), decision.message);
+    if (row.never !== undefined) {
+      assert.ok(!decision.message.includes(row.never), decision.message);
+    }
+  });
+}
+
+test('the evaluate grant tuple has no ref and no name, the verb evaluate, and the digest of the exact text', () => {
+  const tuple = evaluateGrantTuple({
+    leaseKey: LEASE,
+    urlHost: 'example.com',
+    issuedAtSeconds: ISSUED,
+    expression: ' document.title ',
+  });
+  assert.equal(tuple.ref, '');
+  assert.equal(tuple.accessibleName, '');
+  assert.equal(tuple.verb, 'evaluate');
+  assert.equal(tuple.valueDigest, grantValueDigest(' document.title '), 'no trim');
+  assert.notEqual(
+    tuple.valueDigest,
+    grantValueDigest('document.title'),
+    'a grant for one spelling is not a grant for another',
+  );
+});
+
+test('an evaluate grant verifies once for its own expression, and for nothing a character away', () => {
+  const sign = (tuple: GrantTuple): string => {
+    const esc = (v: string): string => v.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+    const payload = [
+      tuple.leaseKey,
+      tuple.ref,
+      tuple.accessibleName,
+      tuple.urlHost,
+      String(tuple.issuedAtSeconds),
+      tuple.verb,
+      tuple.valueDigest,
+    ]
+      .map(esc)
+      .join('|');
+    return createHmac('sha256', SECRET).update(payload).digest('base64url');
+  };
+  const tuple = evaluateGrantTuple({
+    leaseKey: LEASE,
+    urlHost: 'example.com',
+    issuedAtSeconds: ISSUED,
+    expression: 'document.title.length',
+  });
+  const token = sign(tuple);
+  const registry = createGrantRegistry();
+  assert.equal(verifyOwnerGrant(token, SECRET, tuple, ISSUED + 1, registry), 'valid');
+  assert.equal(verifyOwnerGrant(token, SECRET, tuple, ISSUED + 2, registry), 'replayed');
+
+  const fresh = createGrantRegistry();
+  const other = (change: Partial<Parameters<typeof evaluateGrantTuple>[0]>): GrantTuple =>
+    evaluateGrantTuple({
+      leaseKey: LEASE,
+      urlHost: 'example.com',
+      issuedAtSeconds: ISSUED,
+      expression: 'document.title.length',
+      ...change,
+    });
+  for (const [name, wrong] of [
+    ['another expression', other({ expression: 'document.title.length ' })],
+    ['another lease', other({ leaseKey: 'lease-k2' })],
+    ['another host', other({ urlHost: 'example.org' })],
+    ['another verb', { ...tuple, verb: 'click' }],
+  ] as const) {
+    assert.equal(verifyOwnerGrant(token, SECRET, wrong, ISSUED + 1, fresh), 'forged', name);
   }
 });

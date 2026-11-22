@@ -1,3 +1,4 @@
+import { actSiteSourceOf } from '../config/act-sites.ts';
 import type { Environment } from '../config/environment.ts';
 import { readDiffSettings, type DiffSettings } from '../diff/settings.ts';
 import type { StoreHandle } from '../store/open.ts';
@@ -344,6 +345,13 @@ export function createBroker(options: BrokerOptions): Broker {
       ? undefined
       : commandSecretResolver(options.environment.secretResolver);
 
+  /**
+   * The act-site list as a **source**, asked by every door at its own
+   * decision — see `src/config/act-sites.ts`. One per environment, so this
+   * service and the session provider are asked about the same list.
+   */
+  const actSites = actSiteSourceOf(options.environment);
+
   const withBrowser = <T>(input: T): T => ({
     ...input,
     ...(secretResolver === undefined ? {} : { secretResolver }),
@@ -540,12 +548,11 @@ export function createBroker(options: BrokerOptions): Broker {
           : { uploadRoot: options.environment.uploadRoot }),
         // The act-site list, spread **always** — including when empty,
         // because empty is not "unset", it is the acting capability off,
-        // and the gate reads that answer. Same one-snapshot discipline as
-        // the upload root above: this door and the session door see the
-        // same list because both see this one read. The owner grant, by
-        // contrast, arrives only with the call that carries it, and passes
-        // through untouched.
-        attachedActSites: options.environment.attachedActSites,
+        // and the gate reads that answer. Handed in as a source and asked at
+        // the door, so an edit to the list's file reaches the next call. The
+        // owner grant, by contrast, arrives only with the call that carries
+        // it, and passes through untouched.
+        attachedActSites: actSites,
       }),
     // The artifact store, alongside the browser: an `inline` read returns the
     // text of the artefact **file** the read writes, so it needs somewhere to
@@ -565,6 +572,10 @@ export function createBroker(options: BrokerOptions): Broker {
         // evaluation never diffs, and handing it a setting it cannot use
         // would be the surface declaring an argument that does nothing.
         ...(options.artifacts === undefined ? {} : { artifacts: options.artifacts }),
+        // The act-site source and the grant, on the terms `act` carries them:
+        // an expression on an attached browser is held to the same fence, and
+        // answers only to a grant for its exact text.
+        attachedActSites: actSites,
       }),
     capture: (input) => run<CaptureInput, CaptureResult>('capture', withBrowserAndArtifacts(input)),
     // The fetch's pair of extras. `diffSettings` is deliberately **not**
@@ -579,7 +590,7 @@ export function createBroker(options: BrokerOptions): Broker {
       run<DownloadInput, DownloadResult>('download', {
         ...withBrowser(input),
         ...(options.artifacts === undefined ? {} : { artifacts: options.artifacts }),
-        attachedActSites: options.environment.attachedActSites,
+        attachedActSites: actSites,
         downloadMaxBytes: options.environment.downloadMaxBytes,
       }),
     tab_replace: (input) =>

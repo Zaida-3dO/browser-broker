@@ -2549,3 +2549,325 @@ test('a navigation the page made itself opens the settle window for the next rea
     session.detach().catch(() => undefined);
   }
 });
+
+// ── The act list is asked at each decision ────────────────────────────────
+//
+// The list the session holds is a source, not a copy: an operator's edit to
+// the list's file reaches the next act. The rejection row reads the call log
+// as well as the answer — a key that crossed after the list dropped the host
+// is a refusal that did not happen.
+
+test('a host removed from the list between two acts refuses the second, and the key never crosses; adding it back lets the next through', async () => {
+  let sites: readonly string[] = ['example.com'];
+  const { bridge, ext, session } = await live({
+    attachedActSites: () => sites,
+    focusedControlProbe: () => Promise.resolve(TEXT_BOX_FOCUS),
+    pageSecretProbe: () => Promise.resolve(false),
+  });
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const keys = (): number => cdpCalls(ext, 'Input.dispatchKeyEvent').length;
+
+    // Removed: refused on the rule, and nothing crossed.
+    sites = ['other.example.net'];
+    await assert.rejects(
+      session.act(tab, { action: 'press', value: 'a' }, undefined, CALLER),
+      (error: unknown) =>
+        error instanceof AttachedError && error.rule === 'attached.act_site_off_list',
+    );
+    assert.equal(keys(), 0, 'a key crossed on a host the list does not name');
+
+    // Added back: the very next call is allowed through the fence, in the same session.
+    sites = ['other.example.net', 'example.com'];
+    void session
+      .act(tab, { action: 'press', value: 'a' }, undefined, CALLER)
+      .catch(() => undefined);
+    await waitFor(() => keys() > 0, 'the key crossing once the host is listed');
+
+    // Emptied: acting is off, and nothing further crosses.
+    const crossed = keys();
+    sites = [];
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await assert.rejects(
+      session.act(tab, { action: 'press', value: 'b' }, undefined, CALLER),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.read_only',
+    );
+    assert.equal(keys(), crossed, 'a key crossed with the list emptied');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+// ── Evaluate: two fences, an exact-text grant, and a record ───────────────
+//
+// An expression is a program in a person's session. Every row reads the
+// evaluation probe's call log: a refusal after the probe ran would be a
+// refusal that did not happen.
+
+const EVALUATE_SECRET = 'fixture-evaluate-secret';
+const EVALUATE_CALLER = { claimId: 'claim-eval', leaseKey: 'lease-eval' } as const;
+const EXPRESSION = 'document.title.length';
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1_000);
+}
+
+/** A grant for one evaluate, signed as the operator side signs it. */
+function evaluateGrant(
+  change: {
+    leaseKey?: string;
+    urlHost?: string;
+    verb?: string;
+    expression?: string;
+    issuedAtSeconds?: number;
+  } = {},
+): string {
+  return signGrant(EVALUATE_SECRET, {
+    leaseKey: change.leaseKey ?? EVALUATE_CALLER.leaseKey,
+    ref: '',
+    accessibleName: '',
+    urlHost: change.urlHost ?? 'example.com',
+    issuedAtSeconds: change.issuedAtSeconds ?? nowSeconds(),
+    verb: change.verb ?? 'evaluate',
+    value: change.expression ?? EXPRESSION,
+  });
+}
+
+async function liveForEvaluate(
+  overrides: Partial<AttachedSessionOptions> = {},
+): Promise<{ live: Live; ran: string[]; rows: { verb: string; outcome: string; host: string }[] }> {
+  const ran: string[] = [];
+  const rows: { verb: string; outcome: string; host: string }[] = [];
+  const opened = await live({
+    attachedActSites: ['example.com'],
+    ownerGrantSecret: EVALUATE_SECRET,
+    evaluateProbe: (expression) => {
+      ran.push(expression);
+      return Promise.resolve({ length: 7 });
+    },
+    actionLog: (entry) => rows.push({ verb: entry.verb, outcome: entry.outcome, host: entry.host }),
+    ...overrides,
+  });
+  return { live: opened, ran, rows };
+}
+
+test('an evaluate with a grant for its exact text runs once on a listed site, and the decision is logged before it', async () => {
+  const { live: opened, ran, rows } = await liveForEvaluate();
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const result = await session.evaluate(tab, EXPRESSION, {
+      ...EVALUATE_CALLER,
+      ownerGrant: evaluateGrant(),
+    });
+    assert.deepEqual(result.value, { length: 7 });
+    assert.ok(result.bytes > 0);
+    assert.deepEqual(ran, [EXPRESSION], 'the probe got the expression exactly as sent');
+    assert.deepEqual(rows, [{ verb: 'evaluate', outcome: 'acted', host: 'example.com' }]);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('the same grant a second time is replayed, and the expression does not run again', async () => {
+  const { live: opened, ran, rows } = await liveForEvaluate();
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const context = { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() };
+    await session.evaluate(tab, EXPRESSION, context);
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, context),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.grant_invalid',
+    );
+    assert.equal(ran.length, 1, 'a spent grant ran an expression');
+    assert.deepEqual(
+      rows.map((row) => row.outcome),
+      ['acted', 'attached.grant_invalid'],
+    );
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+const FORGED_ROWS: readonly {
+  readonly name: string;
+  readonly grant: () => string;
+  readonly expression?: string;
+}[] = [
+  {
+    name: 'one character off the approved text',
+    grant: () => evaluateGrant({ expression: `${EXPRESSION} ` }),
+  },
+  { name: 'another lease', grant: () => evaluateGrant({ leaseKey: 'lease-other' }) },
+  { name: 'another host', grant: () => evaluateGrant({ urlHost: 'example.org' }) },
+  { name: 'another verb', grant: () => evaluateGrant({ verb: 'click' }) },
+  { name: 'a signature over nothing', grant: () => `${String(nowSeconds())}.AAAA` },
+  { name: 'text that is not a grant at all', grant: () => 'not-a-grant' },
+];
+
+for (const row of FORGED_ROWS) {
+  test(`an evaluate with a grant for ${row.name} is refused and never reaches the page`, async () => {
+    const { live: opened, ran, rows } = await liveForEvaluate();
+    const { bridge, ext, session } = opened;
+    try {
+      const tab = await openedTab({ bridge, ext, session });
+      await assert.rejects(
+        session.evaluate(tab, EXPRESSION, { ...EVALUATE_CALLER, ownerGrant: row.grant() }),
+        (error: unknown) =>
+          error instanceof AttachedError && error.rule === 'attached.grant_invalid',
+      );
+      assert.deepEqual(ran, [], 'the expression ran');
+      assert.equal(cdpCalls(ext, 'Runtime.evaluate').length, 0, 'the browser was asked');
+      assert.deepEqual(
+        rows.map((entry) => entry.outcome),
+        ['attached.grant_invalid'],
+      );
+    } finally {
+      session.detach().catch(() => undefined);
+    }
+  });
+}
+
+test('an expired evaluate grant is refused and the expression does not run', async () => {
+  const { live: opened, ran } = await liveForEvaluate();
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, {
+        ...EVALUATE_CALLER,
+        ownerGrant: evaluateGrant({ issuedAtSeconds: nowSeconds() - 600 }),
+      }),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.grant_invalid',
+    );
+    assert.deepEqual(ran, []);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('no grant — the agent path, or a caller that engaged no seam — asks the owner and runs nothing', async () => {
+  const { live: opened, ran, rows } = await liveForEvaluate();
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    for (const context of [undefined, EVALUATE_CALLER]) {
+      await assert.rejects(
+        session.evaluate(tab, EXPRESSION, context),
+        (error: unknown) =>
+          error instanceof AttachedError &&
+          error.rule === 'attached.needs_owner' &&
+          !error.message.includes('browser_sign_in'),
+      );
+    }
+    assert.deepEqual(ran, []);
+    assert.equal(cdpCalls(ext, 'Runtime.evaluate').length, 0);
+    assert.deepEqual(
+      rows.map((row) => row.outcome),
+      ['attached.needs_owner'],
+      'only the call that identified itself is logged',
+    );
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a grant carried where no signing secret is configured is never an allow', async () => {
+  const ran: string[] = [];
+  const { bridge, ext, session } = await live({
+    attachedActSites: ['example.com'],
+    evaluateProbe: (expression) => {
+      ran.push(expression);
+      return Promise.resolve(1);
+    },
+  });
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() }),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.no_grant',
+    );
+    assert.deepEqual(ran, []);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('an evaluate on a site the list does not name, or with the list empty, is refused even with a valid grant', async () => {
+  for (const sites of [['other.example.net'], []] as const) {
+    const { live: opened, ran, rows } = await liveForEvaluate({ attachedActSites: sites });
+    const { bridge, ext, session } = opened;
+    try {
+      const tab = await openedTab({ bridge, ext, session });
+      await assert.rejects(
+        session.evaluate(tab, EXPRESSION, { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() }),
+        (error: unknown) => error instanceof AttachedError && error.rule === 'attached.no_evaluate',
+      );
+      assert.deepEqual(ran, []);
+      assert.equal(cdpCalls(ext, 'Runtime.evaluate').length, 0);
+      assert.deepEqual(
+        rows.map((row) => row.outcome),
+        ['attached.no_evaluate'],
+      );
+    } finally {
+      session.detach().catch(() => undefined);
+    }
+  }
+});
+
+test('an off-list refusal does not spend the grant: the host listed afterwards, the same grant runs', async () => {
+  let sites: readonly string[] = ['other.example.net'];
+  const { live: opened, ran } = await liveForEvaluate({ attachedActSites: () => sites });
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const context = { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() };
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, context),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.no_evaluate',
+    );
+    sites = ['example.com'];
+    await session.evaluate(tab, EXPRESSION, context);
+    assert.deepEqual(ran, [EXPRESSION]);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('the evaluate fence reads the list at each call: a host removed after an approved run refuses the next', async () => {
+  let sites: readonly string[] = ['example.com'];
+  const { live: opened, ran } = await liveForEvaluate({ attachedActSites: () => sites });
+  const { bridge, ext, session } = opened;
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await session.evaluate(tab, EXPRESSION, { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() });
+    sites = [];
+    await assert.rejects(
+      session.evaluate(tab, EXPRESSION, { ...EVALUATE_CALLER, ownerGrant: evaluateGrant() }),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.no_evaluate',
+    );
+    assert.equal(ran.length, 1);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('an evaluate on a handle the mirror disowns is refused as foreign, and nothing runs or is logged', async () => {
+  const { live: opened, ran, rows } = await liveForEvaluate();
+  const { bridge, ext, session } = opened;
+  try {
+    await openedTab({ bridge, ext, session });
+    await assert.rejects(
+      session.evaluate({ browser: BROWSER, driverTabId: 'tab-999999' }, EXPRESSION, {
+        ...EVALUATE_CALLER,
+        ownerGrant: evaluateGrant(),
+      }),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.foreign_tab',
+    );
+    assert.deepEqual(ran, []);
+    assert.deepEqual(rows, []);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});

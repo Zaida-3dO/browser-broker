@@ -11,6 +11,7 @@ import { openAttachedSession, type AttachedSessionOptions } from '../browser/att
 import type { BrowserDriver, BrowserId, BrowserSession } from '../browser/driver.ts';
 import { browserIsRunning, kindOfConfigured, modeFor, RealBrowserDriver } from '../browser/real.ts';
 import type { ArtifactStore } from '../artifacts/store.ts';
+import { actSiteSourceOf } from '../config/act-sites.ts';
 import type { Environment } from '../config/environment.ts';
 import { StartupRefusal } from '../errors.ts';
 import type { StoreHandle } from '../store/open.ts';
@@ -593,9 +594,9 @@ async function acquireAttached(
     // service door gates the wire; the grant secret is carried to the
     // session that verifies against it and nowhere else — it is never
     // logged, and the action-log sink below writes verdicts, not tokens.
-    ...(options.environment.attachedActSites.length === 0
-      ? {}
-      : { attachedActSites: options.environment.attachedActSites }),
+    // A source, asked at each decision: the session sees an edit to the list's
+    // file on its next act, not only on its next lease.
+    attachedActSites: actSiteSourceOf(options.environment),
     ...(options.environment.ownerGrantSecret === undefined
       ? {}
       : { ownerGrantSecret: options.environment.ownerGrantSecret }),

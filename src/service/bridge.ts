@@ -350,11 +350,17 @@ export function serviceFor(options: BridgeOptions): BrokerService {
 
       case 'evaluate': {
         const key = keyFrom(args);
+        // Passed through as text, untouched, on the same terms as `act`'s:
+        // the only place it is examined is the attached session that verifies
+        // it against the expression's digest, and nothing here parses, logs
+        // or re-serialises it.
+        const ownerGrant = argument(args, 'owner_grant', 'ownerGrant');
         return {
           ...(await broker.evaluate({
             key,
             tabId: tabForKey(db, key),
             expression: argument(args, 'expression'),
+            ...(typeof ownerGrant === 'string' ? { ownerGrant } : {}),
           })),
         };
       }

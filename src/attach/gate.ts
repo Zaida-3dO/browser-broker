@@ -41,8 +41,10 @@ import type { PageAction } from '../browser/driver.ts';
 /**
  * The verbs an attached browser never acts with, whatever the site list:
  * they change his tab or read local files into his accounts. `evaluate` and
- * `storage_seed` are refused at the operations that carry them, not here —
- * they are not verbs of `browser_act`.
+ * `storage_seed` are not verbs of `browser_act` and are not decided here:
+ * `storage_seed` is refused at the operation that carries it, and an
+ * expression is asked of {@link decideEvaluate}, which holds it to the site
+ * list **and** to the owner's approval of that exact text.
  */
 export const NEVER_ACTED: readonly PageAction[] = ['resize', 'emulate', 'upload'];
 
@@ -291,8 +293,9 @@ export interface GateInput {
    */
   readonly repeatAfterNavigation?: boolean;
   /**
-   * The operator's act list (`BROKER_ATTACHED_ACT_SITES`): exact hosts or
-   * `*.` wildcards. Empty means acting is off altogether.
+   * The operator's act list (`BROKER_ATTACHED_ACT_SITES` plus the hosts in
+   * its file, as the source answers at this decision): exact hosts or `*.`
+   * wildcards. Empty means acting is off altogether.
    */
   readonly actSites: readonly string[];
 }
@@ -308,6 +311,14 @@ export type GrantState =
 /** What {@link verifyOwnerGrant} concluded about a token. */
 export type GrantVerdict = 'valid' | 'forged' | 'expired' | 'replayed' | 'no_secret';
 
+/**
+ * How a refusal names where the act list is kept: the variable, and the file
+ * that adds to it. One spelling, so every sentence about the list says the
+ * same thing and the operator is pointed at both places an entry can live.
+ */
+const ACT_SITE_SOURCES =
+  'BROKER_ATTACHED_ACT_SITES (or the file BROKER_ATTACHED_ACT_SITES_FILE names)';
+
 /** The names a decision can come back with: `allow`, or one of these. */
 export type GateRefusal =
   | 'attached.read_only'
@@ -317,6 +328,7 @@ export type GateRefusal =
   | 'attached.act_repeat'
   | 'attached.grant_invalid'
   | 'attached.no_grant'
+  | 'attached.no_evaluate'
   | 'attached.key_unparseable';
 
 export type GateDecision =
@@ -372,13 +384,13 @@ export function decide(input: GateInput): GateDecision {
   if (actSites.length === 0) {
     return refusal(
       'attached.read_only',
-      `This attached lease is read-only: set BROKER_ATTACHED_ACT_SITES to allow acting anywhere. "${verb}" refused.`,
+      `This attached lease is read-only: list a site in ${ACT_SITE_SOURCES} to allow acting anywhere. "${verb}" refused.`,
     );
   }
   if (!siteListed(siteHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `This site is not in BROKER_ATTACHED_ACT_SITES, so "${verb}" is refused here; the site stays readable.`,
+      `This site is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused here; the site stays readable.`,
     );
   }
   if (input.stage === 'fence') return { decision: 'allow' };
@@ -393,7 +405,7 @@ export function decide(input: GateInput): GateDecision {
   if (control?.frameHost !== undefined && !siteListed(control.frameHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `This control lives in a frame from a site that is not in BROKER_ATTACHED_ACT_SITES, so "${verb}" is refused; the page stays readable.`,
+      `This control lives in a frame from a site that is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused; the page stays readable.`,
     );
   }
   if (control?.tag === 'iframe') {
@@ -539,7 +551,7 @@ export interface DownloadGateInput {
   readonly pageHost: string;
   /** The file's host, as the service resolved the caller's address to one. */
   readonly fileHost: string;
-  /** The operator's act list (`BROKER_ATTACHED_ACT_SITES`); empty is off. */
+  /** The operator's act list (`BROKER_ATTACHED_ACT_SITES` and its file); empty is off. */
   readonly actSites: readonly string[];
 }
 
@@ -555,22 +567,128 @@ export function decideDownload(input: DownloadGateInput): GateDecision {
   if (actSites.length === 0) {
     return refusal(
       'attached.read_only',
-      'This attached lease is read-only: set BROKER_ATTACHED_ACT_SITES to allow acting anywhere. "download" refused.',
+      `This attached lease is read-only: list a site in ${ACT_SITE_SOURCES} to allow acting anywhere. "download" refused.`,
     );
   }
   if (!siteListed(pageHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      'This site is not in BROKER_ATTACHED_ACT_SITES, so "download" is refused here; the site stays readable.',
+      `This site is not in ${ACT_SITE_SOURCES}, so "download" is refused here; the site stays readable.`,
     );
   }
   if (!siteListed(fileHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      'The file is on a site that is not in BROKER_ATTACHED_ACT_SITES, so "download" is refused; a listed page may not fetch an unlisted site\'s file with the page\'s credentials.',
+      `The file is on a site that is not in ${ACT_SITE_SOURCES}, so "download" is refused; a listed page may not fetch an unlisted site's file with the page's credentials.`,
     );
   }
   return { decision: 'allow' };
+}
+
+/**
+ * The evaluate gate — an expression is a program, and on a browser that holds
+ * a person's signed-in session it can read everything the page can. It is held
+ * to the two fences a consequential click is held to, and to a third that a
+ * click does not need:
+ *
+ * 1. **the site** — the page's host is on the act list. An empty list, or a
+ *    page off it, answers `attached.no_evaluate`, with or without a grant: an
+ *    approval cannot widen the fence it is checked against;
+ * 2. **the owner** — the call carries a grant for **this exact expression**.
+ *    An agent's call carries none and gets `attached.needs_owner`, whose
+ *    sentence names no tool, because nothing the agent can call approves an
+ *    expression; a grant that does not verify is `attached.grant_invalid`
+ *    (forged, expired, replayed), and one carried where no secret is
+ *    configured is `attached.no_grant`, never an allow;
+ * 3. **the record** — the caller writes the expression itself into the
+ *    ledger (the operations layer does, on the allow and on every deny).
+ *
+ * The grant is the same one a consequential click carries, over a tuple whose
+ * ref and name are empty and whose verb is `evaluate`
+ * ({@link evaluateGrantTuple}); the digest binds it to the expression's
+ * exact text. Pure like {@link decide}: no I/O, so it can be asked before
+ * anything touches a browser, and it is asked again at the session, with the
+ * page's own address.
+ */
+export interface EvaluateGateInput {
+  /** The page's host, as the last navigation reported arriving at it. */
+  readonly siteHost: string;
+  /** The operator's act list (`BROKER_ATTACHED_ACT_SITES` and its file); empty is off. */
+  readonly actSites: readonly string[];
+  /**
+   * The owner grant, as {@link GateInput.grant} carries it: **absent** is the
+   * agent's path (the seam was never engaged), **present** is the operator's
+   * retry with its verification verdict.
+   */
+  readonly grant?: GrantState;
+  /**
+   * `fence` asks only the site question and answers `allow` past it — the
+   * service's door holds a host and nothing else, and the grant is verified
+   * by the session that holds the registry. The default, `full`, asks
+   * everything.
+   */
+  readonly stage?: 'fence' | 'full';
+}
+
+export function decideEvaluate(input: EvaluateGateInput): GateDecision {
+  const { siteHost, actSites, grant } = input;
+
+  if (actSites.length === 0) {
+    return refusal(
+      'attached.no_evaluate',
+      `Nothing is evaluated in an attached browser until a site is listed in ${ACT_SITE_SOURCES}: an expression is a program, and this browser belongs to a person whose session it could reach.`,
+    );
+  }
+  if (!siteListed(siteHost, actSites)) {
+    return refusal(
+      'attached.no_evaluate',
+      `This site is not in ${ACT_SITE_SOURCES}, so nothing is evaluated here; the site stays readable.`,
+    );
+  }
+  if (input.stage === 'fence') return { decision: 'allow' };
+  if (grant === undefined) {
+    return refusal(
+      'attached.needs_owner',
+      'Running this expression in the attached browser needs the owner to approve this exact text, and it was not run. The approval is given on the operator side for the expression as written; changing one character needs a new approval.',
+    );
+  }
+  if (grant.present && grant.verdict !== 'valid' && grant.verdict !== 'no_secret') {
+    return refusal(
+      'attached.grant_invalid',
+      `The owner grant did not verify (${grant.verdict}); the expression was not run.`,
+    );
+  }
+  if (!grant.present || grant.verdict !== 'valid') {
+    return refusal(
+      'attached.no_grant',
+      'This expression was retried with no owner grant that can be verified; it stays with the owner.',
+    );
+  }
+  return { decision: 'allow' };
+}
+
+/**
+ * The grant tuple for one evaluate call: the lease, **no ref and no control
+ * name** (an expression names neither), the page's host, the verb `evaluate`,
+ * and {@link grantValueDigest} of the expression exactly as sent — no trim, no
+ * normalisation, so a grant for one spelling is not a grant for another. The
+ * minting side signs this same tuple.
+ */
+export function evaluateGrantTuple(input: {
+  readonly leaseKey: string;
+  readonly urlHost: string;
+  readonly issuedAtSeconds: number;
+  readonly expression: string;
+}): GrantTuple {
+  return {
+    leaseKey: input.leaseKey,
+    ref: '',
+    accessibleName: '',
+    urlHost: input.urlHost,
+    issuedAtSeconds: input.issuedAtSeconds,
+    verb: 'evaluate',
+    valueDigest: grantValueDigest(input.expression),
+  };
 }
 
 /**

@@ -587,3 +587,185 @@ test('an owner grant carried by a retry appears in no ledger row, detail, or res
     assert.ok(!JSON.stringify(result).includes(TOKEN));
   }, LISTED_ACT_OPTIONS);
 });
+
+// ── Evaluate on an attached lease: the two fences and the record ─────────
+//
+// An expression is a program in a person's session. The service refuses it
+// on facts it holds — the site the store recorded, and whether the call
+// carries a grant — before any row, tab or browser work; the session
+// re-decides at the page and verifies the grant. Every row reads the ledger
+// for the expression text and the call log for the evaluation: a denial that
+// arrives after the page was asked is not a denial.
+
+const EXPRESSION = 'document.title.length';
+
+/** Every `detail` of one verb's rows at one outcome, parsed. */
+function detailsOf(
+  fixture: BrokerFixture,
+  kind: string,
+  outcome: 'allow' | 'deny',
+): Record<string, unknown>[] {
+  return fixture
+    .readCommitted<{ detail: string }>(
+      'SELECT detail FROM events WHERE kind = @kind AND outcome = @outcome ORDER BY id',
+      { kind, outcome },
+    )
+    .map((row) => JSON.parse(row.detail) as Record<string, unknown>);
+}
+
+test('an evaluate with the list empty is refused at the door and the ledger holds the expression text', async () => {
+  await withBroker(async (fixture) => {
+    const lease = await attachedLease(fixture);
+    const driver = recordingSession();
+    const reached = countingSource(driver);
+    await assert.rejects(
+      fixture.broker.evaluate({
+        key: lease.key,
+        tabId: lease.tabId,
+        expression: EXPRESSION,
+        ownerGrant: 'grant-for-a-site-nobody-listed',
+        session: reached.source,
+      }),
+      refusedWithRule('attached.no_evaluate'),
+    );
+    assert.equal(reached.asked(), 0);
+    assert.deepEqual(driver.calls, []);
+    assertTabUnopened(fixture, lease.tabId);
+    assert.equal(allowCount(fixture, 'evaluate'), 0);
+    assert.deepEqual(detailsOf(fixture, 'evaluate', 'deny'), [
+      { expressionBytes: EXPRESSION.length, expression: EXPRESSION },
+    ]);
+  }, ATTACHED_OPTIONS);
+});
+
+test('an agent evaluate on a listed site asks the owner: no allow row, no session, no evaluation, the text recorded', async () => {
+  await withBroker(async (fixture) => {
+    const lease = await attachedLease(fixture);
+    const driver = recordingSession();
+    await arriveAt(fixture, lease, driver, 'https://example.com/account');
+    const before = [...driver.calls];
+    await assert.rejects(
+      fixture.broker.evaluate({
+        key: lease.key,
+        tabId: lease.tabId,
+        expression: EXPRESSION,
+        session: () => driver.session,
+      }),
+      (error: unknown) =>
+        error instanceof BrokerError &&
+        error.rule === 'attached.needs_owner' &&
+        !error.message.includes('browser_sign_in'),
+    );
+    assert.deepEqual(driver.calls, before, 'the browser was asked after the refusal');
+    assert.equal(allowCount(fixture, 'evaluate'), 0, 'the ledger shows the call as allowed');
+    assert.deepEqual(denyGuards(fixture, 'evaluate'), ['attached.needs_owner']);
+    assert.deepEqual(detailsOf(fixture, 'evaluate', 'deny'), [
+      { expressionBytes: EXPRESSION.length, expression: EXPRESSION },
+    ]);
+  }, LISTED_ACT_OPTIONS);
+});
+
+test('an evaluate on an arrival the list does not name is refused as no_evaluate even with a grant, and runs nothing', async () => {
+  await withBroker(async (fixture) => {
+    const lease = await attachedLease(fixture);
+    const driver = recordingSession();
+    await arriveAt(fixture, lease, driver, 'https://example.com/account');
+    const before = [...driver.calls];
+    await assert.rejects(
+      fixture.broker.evaluate({
+        key: lease.key,
+        tabId: lease.tabId,
+        expression: EXPRESSION,
+        ownerGrant: 'a-grant-for-the-wrong-site',
+        session: () => driver.session,
+      }),
+      refusedWithRule('attached.no_evaluate'),
+    );
+    assert.deepEqual(driver.calls, before);
+    assert.equal(allowCount(fixture, 'evaluate'), 0);
+    assert.deepEqual(denyGuards(fixture, 'evaluate'), ['attached.no_evaluate']);
+  }, OFF_LIST_ACT_OPTIONS);
+});
+
+test('an evaluate carrying a grant on a listed site is allowed through the door: the allow row holds the expression, the session runs it', async () => {
+  const TOKEN = 'opaque-evaluate-grant-never-printed';
+  await withBroker(async (fixture) => {
+    const lease = await attachedLease(fixture);
+    const driver = recordingSession();
+    await arriveAt(fixture, lease, driver, 'https://example.com/account');
+    const result = await fixture.broker.evaluate({
+      key: lease.key,
+      tabId: lease.tabId,
+      expression: EXPRESSION,
+      ownerGrant: TOKEN,
+      session: () => driver.session,
+    });
+    assert.equal(result.pageDriven, true);
+    assert.ok(driver.calls.includes('evaluate'), 'the allowed call never reached the session');
+    assert.deepEqual(detailsOf(fixture, 'evaluate', 'allow'), [
+      { expressionBytes: EXPRESSION.length, expression: EXPRESSION },
+    ]);
+    // The grant is carried and spent, and appears nowhere the call wrote.
+    const rows = fixture.readCommitted<{ detail: string | null }>(
+      'SELECT detail FROM events ORDER BY id',
+    );
+    for (const row of rows) {
+      assert.ok(!(row.detail ?? '').includes(TOKEN), 'a ledger row carried the grant token');
+    }
+    assert.ok(!JSON.stringify(result).includes(TOKEN));
+  }, LISTED_ACT_OPTIONS);
+});
+
+test('a session refusal of an allowed evaluate joins the ledger beside its decision row, expression included', async () => {
+  await withBroker(async (fixture) => {
+    const lease = await attachedLease(fixture);
+    const driver = recordingSession();
+    const refusing = {
+      ...driver.session,
+      evaluate: () => {
+        driver.calls.push('evaluate');
+        return Promise.reject(
+          new AttachedError('attached.grant_invalid', 'The owner grant did not verify (replayed).'),
+        );
+      },
+    } satisfies BrowserSession;
+    await arriveAt(fixture, lease, driver, 'https://example.com/account');
+    const result = await fixture.broker.evaluate({
+      key: lease.key,
+      tabId: lease.tabId,
+      expression: EXPRESSION,
+      ownerGrant: 'a-grant-the-session-will-refuse',
+      session: () => refusing,
+    });
+    assert.equal(result.pageDriven, false);
+    assert.match(result.notDrivenReason ?? '', /attached\.grant_invalid/);
+    assert.equal(allowCount(fixture, 'evaluate'), 1);
+    assert.deepEqual(denyGuards(fixture, 'evaluate'), ['attached.grant_invalid']);
+    assert.deepEqual(detailsOf(fixture, 'evaluate', 'deny'), [
+      { expressionBytes: EXPRESSION.length, expression: EXPRESSION },
+    ]);
+  }, LISTED_ACT_OPTIONS);
+});
+
+test('an evaluate on a launched browser is unchanged: bytes only in the ledger, no owner needed', async () => {
+  await withBroker(async (fixture) => {
+    const granted = await fixture.broker.claim({
+      sessionId: 'session-a',
+      browser: 'regular',
+      purpose: 'a lease on a launched browser',
+    });
+    assert.equal(granted.outcome, 'granted');
+    if (granted.outcome !== 'granted') throw new Error('unreachable');
+    const driver = recordingSession();
+    const result = await fixture.broker.evaluate({
+      key: granted.key,
+      tabId: granted.tabId,
+      expression: EXPRESSION,
+      session: () => driver.session,
+    });
+    assert.equal(result.pageDriven, true);
+    assert.deepEqual(detailsOf(fixture, 'evaluate', 'allow'), [
+      { expressionBytes: EXPRESSION.length },
+    ]);
+  });
+});

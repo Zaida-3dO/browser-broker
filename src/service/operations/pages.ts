@@ -12,10 +12,17 @@ import type {
 // a pure predicate on the request, with no browser anything, imported so
 // the service door and the seam door consult **one** list rather than two
 // that can drift.
-import { actAttached, hostOf, type AttachedActContext } from '../../browser/attached.ts';
+import {
+  actAttached,
+  evaluateAttached,
+  hostOf,
+  type AttachedActContext,
+} from '../../browser/attached.ts';
+import { resolveActSites, type ActSiteInput } from '../../config/act-sites.ts';
 import {
   decide as gateDecide,
   decideDownload as gateDecideDownload,
+  decideEvaluate as gateDecideEvaluate,
   type GateRefusal,
 } from '../../attach/gate.ts';
 import { append, type EventKind } from '../events.ts';
@@ -386,6 +393,7 @@ const GATE_DENIAL_RULES: ReadonlySet<GateRefusal> = new Set<GateRefusal>([
   'attached.act_repeat',
   'attached.grant_invalid',
   'attached.no_grant',
+  'attached.no_evaluate',
   'attached.key_unparseable',
 ]);
 
@@ -964,11 +972,13 @@ export interface ActInput extends TabOperationInput {
    */
   readonly uploadRoot?: string | undefined;
   /**
-   * The act-site list (`BROKER_ATTACHED_ACT_SITES`), same handed-in-not-read
-   * discipline as {@link uploadRoot}: this door and the session door must see
-   * one configuration snapshot, not two.
+   * The act-site list (`BROKER_ATTACHED_ACT_SITES` and the hosts of its file),
+   * handed in rather than read, as {@link uploadRoot} is — as a **source**,
+   * asked once at this door and again by the session at its own, so an edit
+   * to the file reaches the next call. A fixed array is a source that never
+   * changes.
    */
-  readonly attachedActSites?: readonly string[];
+  readonly attachedActSites?: ActSiteInput;
   /**
    * An owner grant carried by an operator-side retry. Opaque to this layer:
    * it is passed to the attached session untouched, never logged, never put
@@ -1161,7 +1171,7 @@ export function decideAct(scope: ArbitrationScope, input: ActInput): Arbitration
       ...(request.action === 'press' ? { value: request.value } : {}),
       stage: 'fence',
       pageHasSecretField: false,
-      actSites: input.attachedActSites ?? [],
+      actSites: resolveActSites(input.attachedActSites),
     });
     if (decision.decision !== 'allow') {
       refuseAttachedOperation(
@@ -1547,6 +1557,19 @@ export interface EvaluateInput extends TabOperationInput {
    * {@link decideEvaluate}.
    */
   readonly artifacts?: ArtifactStore;
+  /**
+   * The act-site list, handed in on the same terms as
+   * {@link ActInput.attachedActSites}. An attached browser evaluates only on a
+   * listed site.
+   */
+  readonly attachedActSites?: ActSiteInput;
+  /**
+   * An owner grant for this exact expression, carried by an operator-side
+   * retry. Opaque to this layer on the terms {@link ActInput.ownerGrant} is:
+   * passed to the attached session untouched, and never logged, recorded or
+   * quoted back.
+   */
+  readonly ownerGrant?: string;
 }
 
 export interface EvaluateResult extends TabOperationResult {
@@ -1608,22 +1631,47 @@ export function decideEvaluate(
   refuseSentinelIn(expression, 'evaluate.secret_placement', 'an expression');
   const { lease, tab, expiresAt } = admit(scope, input, 'evaluate');
 
-  // **No expression ever runs in an attached browser** (§13n,
-  // `attached.no_evaluate`): refused as `evaluate`'s own denial before the
-  // secret-tab rule and before the `evaluate` row — the expression is
-  // reported by length and never sent, and no tab is opened on the way to
-  // the refusal. The session keeps the same refusal as the second door.
+  // ── An attached browser: the two fences, before any row, tab or work ──
+  //
+  // An expression is a program, and on a browser that holds a person's
+  // session it reaches everything the page can (§13n, §13q). So the call is
+  // refused here — as `evaluate`'s own denial, before the secret-tab rule and
+  // before the `evaluate` row, with no tab opened on the way — unless the
+  // page's site is on the act list **and** the call carries a grant. The grant
+  // is verified by the session, which holds the registry that spends it; this
+  // door's job is to make sure an agent's call, which carries none, never
+  // reaches the browser. The expression text is in every denial's detail,
+  // bounded by `validateExpression`: the ledger is the record of what was
+  // asked, including what was refused.
   const expressionBytes = Buffer.byteLength(expression, 'utf8');
-  if (browserKind(scope, tab.browserId) === 'attached') {
-    refuseAttachedOperation(
-      scope,
-      lease,
-      tab,
-      'evaluate',
-      'attached.no_evaluate',
-      'No expression is ever evaluated in an attached browser: the session belongs to a person, not to this service. The expression is reported by length and never sent.',
-      { expressionBytes },
-    );
+  const attached = browserKind(scope, tab.browserId) === 'attached';
+  const attachedDetail = { expressionBytes, expression };
+  if (attached) {
+    const arrival = scope.db
+      .prepare<{ id: string }, { last_url: string | null }>(
+        'SELECT last_url FROM tabs WHERE id = @id',
+      )
+      .get({ id: tab.tabId });
+    // An agent's call carries no grant, so it is asked the whole question and
+    // is refused `needs_owner` here, before anything exists to undo. A call
+    // that carries one is asked the site question only: the session holds the
+    // registry that verifies and spends the grant.
+    const decision = gateDecideEvaluate({
+      siteHost: hostOf(arrival?.last_url ?? ''),
+      actSites: resolveActSites(input.attachedActSites),
+      ...(input.ownerGrant === undefined ? {} : { stage: 'fence' as const }),
+    });
+    if (decision.decision !== 'allow') {
+      refuseAttachedOperation(
+        scope,
+        lease,
+        tab,
+        'evaluate',
+        decision.decision,
+        `${decision.message} Nothing was asked of the browser, and no tab was opened.`,
+        attachedDetail,
+      );
+    }
   }
 
   // ── Refused outright on a tab that has received a secret (§3.8a) ──────
@@ -1657,9 +1705,11 @@ export function decideEvaluate(
     tabId: tab.tabId,
     sessionId: lease.sessionId,
     browserId: tab.browserId,
-    // The expression itself is not recorded. It is caller code, it can be
-    // four kilobytes of it, and the ledger is read by people.
-    detail: { expressionBytes },
+    // On a launched browser the expression itself is not recorded: it is
+    // caller code, it can be four kilobytes of it, and the ledger is read by
+    // people. On an attached one it is the record of what ran in a person's
+    // session, so it is, bounded by the expression limit.
+    detail: attached ? attachedDetail : { expressionBytes },
   });
 
   // Set inside the after-commit closure and read by the getter below — the
@@ -1671,12 +1721,22 @@ export function decideEvaluate(
   let evaluated: EvaluationOutcome | undefined;
   const artifacts = input.artifacts;
 
+  // The attached session's evaluation carries the grant seam's caller half,
+  // as an acting call does; every other session is handed the plain call.
+  const attachedContext: AttachedActContext | undefined = attached
+    ? {
+        claimId: lease.claimId,
+        leaseKey: input.key,
+        ...(input.ownerGrant === undefined ? {} : { ownerGrant: input.ownerGrant }),
+      }
+    : undefined;
+
   const work = afterCommitWork(
     scope,
     input,
     tab,
     async (session, page) => {
-      const result = await session.evaluate(page, expression);
+      const result = await evaluateAttached(session, page, expression, attachedContext);
       // The spill decision is made against the result the page actually
       // produced, which is only knowable here. `disposeEvaluationResult` is
       // what decides it, and it is the same function the seam's own tests
@@ -1717,6 +1777,10 @@ export function decideEvaluate(
       evaluated = { spilled: true, path: stored.relativePath, bytes: disposition.bytes };
     },
     lease.claimId,
+    // A session refusal of an allowed evaluate — an off-list page at the
+    // moment it runs, a forged, expired or replayed grant — owes its own
+    // `deny` row, with the expression, beside the `allow` row above.
+    attached ? { kind: 'evaluate', sessionId: lease.sessionId, detail: attachedDetail } : undefined,
   );
 
   return {
@@ -1783,11 +1847,12 @@ export interface DownloadInput extends TabOperationInput {
    */
   readonly downloadMaxBytes?: number;
   /**
-   * The act-site list (`BROKER_ATTACHED_ACT_SITES`), same handed-in-not-read
-   * discipline as {@link ActInput.attachedActSites}: this door and the session
-   * door must see one configuration snapshot, not two.
+   * The act-site list, handed in on the same terms as
+   * {@link ActInput.attachedActSites}: a source asked at this door, asked
+   * again for the arrival host after the fetch, and asked by the session at
+   * its own.
    */
-  readonly attachedActSites?: readonly string[];
+  readonly attachedActSites?: ActSiteInput;
   /**
    * Where the fetched file is written, supplied by the caller that owns one.
    *
@@ -1962,7 +2027,7 @@ export function decideDownload(
     const decision = gateDecideDownload({
       pageHost: hostOf(pageUrl ?? ''),
       fileHost: hostOf(fileAddress),
-      actSites: input.attachedActSites ?? [],
+      actSites: resolveActSites(input.attachedActSites),
     });
     if (decision.decision !== 'allow') {
       refuseAttachedOperation(
@@ -2040,7 +2105,7 @@ export function decideDownload(
         const arrived = gateDecideDownload({
           pageHost: hostOf(pageUrl ?? ''),
           fileHost: hostOf(fetched.finalUrl),
-          actSites: input.attachedActSites ?? [],
+          actSites: resolveActSites(input.attachedActSites),
         });
         if (arrived.decision !== 'allow') {
           throw new BrokerError(
