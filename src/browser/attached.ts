@@ -81,6 +81,7 @@ import {
   annotateRefless,
   downloadInPage,
   filterSnapshot,
+  isNoMatchSnapshot,
   REFERENCE_RESOLUTION_MS,
 } from './real.ts';
 import type {
@@ -164,6 +165,36 @@ const MIRROR_SETTLE_MS = 5_000;
  * fails the read instead and leaves the browser untouched.
  */
 const SNAPSHOT_RENDER_MS = 15_000;
+
+/**
+ * How long after the page was last disturbed a snapshot is still taken as
+ * "inside the settle window".
+ *
+ * A click, a typed value, a navigation commit: each leaves the page part-built
+ * for a moment — a document that has committed and not yet drawn, a client
+ * render that has removed the old tree and not yet added the new one. A render
+ * taken in that moment is a true picture of a page nobody is meant to read,
+ * and a `find` run over it answers "no match" for a line that arrives a few
+ * hundred milliseconds later. The window is the span in which a render is not
+ * trusted on its own; outside it a read renders exactly once.
+ */
+const SETTLE_WINDOW_MS = 1_500;
+
+/**
+ * The longest a render inside the settle window waits for the document to
+ * report itself parsed. Bounded because **every wait over this bridge is** —
+ * an unbounded one holds a lease on his browser — and swallowed on a timeout,
+ * since a page that never reports it is a page the renders below still read.
+ */
+const SETTLE_LOAD_WAIT_MS = 3_000;
+
+/**
+ * The most renders a call inside the settle window takes, and the pause
+ * between them. The render stops at the first two that agree: a page that has
+ * stopped changing renders the same twice.
+ */
+const SETTLE_RENDERS_MAX = 3;
+const SETTLE_RENDER_GAP_MS = 200;
 
 /**
  * How long a press may wait for the focus read before it refuses.
@@ -449,6 +480,14 @@ export interface AttachedSessionOptions {
    * suite proves end to end.
    */
   readonly downloadProbe?: (request: DownloadRequest) => Promise<DownloadResult>;
+  /**
+   * How one accessibility render of a page is taken — injected on
+   * {@link focusProbe}'s seam convention: the fake relay cannot complete an
+   * accessibility render, and what a snapshot taken while the page is still
+   * moving does to a `find` has to be provable anyway. Absent, the session
+   * renders the page itself, bounded by {@link SNAPSHOT_RENDER_MS}.
+   */
+  readonly snapshotRender?: (page: Page) => Promise<string>;
 }
 
 /**
@@ -651,6 +690,7 @@ export async function attachOverBridge(
         ? {}
         : { focusHoldsProbe: options.focusHoldsProbe }),
       ...(options.downloadProbe === undefined ? {} : { downloadProbe: options.downloadProbe }),
+      ...(options.snapshotRender === undefined ? {} : { snapshotRender: options.snapshotRender }),
     });
   } catch (error) {
     // Whatever failed, the port must not outlive the refusal: the bridge is
@@ -741,6 +781,17 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #focusHoldsProbe: ((locator: Locator) => Promise<boolean>) | undefined;
   /** The injected fetch answer — see {@link AttachedSessionOptions.downloadProbe}. */
   readonly #downloadProbe: ((request: DownloadRequest) => Promise<DownloadResult>) | undefined;
+  /** The injected render — see {@link AttachedSessionOptions.snapshotRender}. */
+  readonly #snapshotRender: ((page: Page) => Promise<string>) | undefined;
+  /**
+   * When this session last did something that leaves a page part-built: an
+   * acting verb ran, `navigate` committed, or the page reported a main-frame
+   * navigation. `0` is never — and a snapshot is only distrusted inside
+   * {@link SETTLE_WINDOW_MS} of it. One value for the whole session rather
+   * than one per tab: a stale "disturbed" costs one extra render, and a
+   * missing one is the defect.
+   */
+  #disturbedAt = 0;
 
   /**
    * The handle a page answers to, and the page it names.
@@ -815,6 +866,7 @@ export class AttachedBrowserSession implements BrowserSession {
     focusedControlProbe?: () => Promise<ActTarget | null>;
     focusHoldsProbe?: (locator: Locator) => Promise<boolean>;
     downloadProbe?: (request: DownloadRequest) => Promise<DownloadResult>;
+    snapshotRender?: (page: Page) => Promise<string>;
   }) {
     this.#browser = options.browser;
     this.#bridge = options.bridge;
@@ -829,6 +881,7 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#focusedControlProbe = options.focusedControlProbe;
     this.#focusHoldsProbe = options.focusHoldsProbe;
     this.#downloadProbe = options.downloadProbe;
+    this.#snapshotRender = options.snapshotRender;
     // The same eager-name, lazy-create arrangement as `real.ts`, for the same
     // measured reason: an unwired session that never writes must not leave an
     // empty directory behind, and this module still does not know where the
@@ -980,6 +1033,9 @@ export class AttachedBrowserSession implements BrowserSession {
         ? [{ waitUntil: 'commit' as const }]
         : [{ waitUntil: 'commit' as const, timeout: waitMs }]),
     );
+    // Committed is not drawn: a read taken right now is inside the settle
+    // window ({@link SETTLE_WINDOW_MS}).
+    this.#disturbedAt = Date.now();
     return {
       url: page.url(),
       title: await page.title(),
@@ -1140,6 +1196,7 @@ export class AttachedBrowserSession implements BrowserSession {
         break;
       }
     }
+    this.#disturbedAt = Date.now();
     return await this.#writeSnapshot(tab, page);
   }
 
@@ -1381,6 +1438,7 @@ export class AttachedBrowserSession implements BrowserSession {
 
     // ── Allowed: the browser work, mirroring `real.ts` verb for verb ──────
     await this.#performActing(tab, page, request);
+    this.#disturbedAt = Date.now();
     // The generation recorded is the one **before** the act, so a page the
     // act itself moved (a click on "Next", a submit) counts as moved since:
     // the replay of the same ref onto the new page is the stale-reference
@@ -2282,6 +2340,7 @@ export class AttachedBrowserSession implements BrowserSession {
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame()) return;
       this.#navGen += 1;
+      this.#disturbedAt = Date.now();
       this.#dialogs.delete(handle);
     });
 
@@ -2322,14 +2381,66 @@ export class AttachedBrowserSession implements BrowserSession {
     return this.#recordings.get(handle) ?? { console: [], network: [] };
   }
 
-  /** The snapshot render, narrowed and annotated as `real.ts` does, bounded as above. */
+  /**
+   * The snapshot render, narrowed and annotated as `real.ts` does, bounded as
+   * above — and, **inside the settle window, not trusted on one render.**
+   *
+   * `find` is a pure filter over the text the render returned, so a "no match"
+   * is exactly as good as the render under it. A render taken the instant a
+   * click returns can be of a page that has not finished drawing, and the line
+   * `find` is looking for is simply not there yet. Inside the window the page
+   * is first given a bounded moment to report its document parsed, then
+   * rendered until two renders in a row agree (at most
+   * {@link SETTLE_RENDERS_MAX}); and a `find` that still matches nothing gets
+   * **one** more render before the miss is written, because two renders that
+   * agree on a half-built page are agreement and not completeness. Outside the
+   * window a read renders once, and a page that really lacks the text still
+   * says so.
+   */
   async #writeSnapshot(tab: TabHandle, page: Page, find?: SnapshotFilter): Promise<ArtifactResult> {
-    const snapshot = await page.locator('html').ariaSnapshot({
+    const disturbed = Date.now() - this.#disturbedAt < SETTLE_WINDOW_MS;
+    let snapshot = disturbed ? await this.#renderSettled(page) : await this.#render(page);
+    let narrowed = find === undefined ? snapshot : filterSnapshot(snapshot, find);
+    if (find !== undefined && disturbed && isNoMatchSnapshot(narrowed)) {
+      snapshot = await this.#render(page);
+      narrowed = filterSnapshot(snapshot, find);
+    }
+    return this.#write(tab, 'snapshot', page.url(), annotateRefless(narrowed));
+  }
+
+  /** One accessibility render of the page — the injected one when a test supplied it. */
+  async #render(page: Page): Promise<string> {
+    if (this.#snapshotRender !== undefined) return await this.#snapshotRender(page);
+    return await page.locator('html').ariaSnapshot({
       mode: 'ai',
       timeout: SNAPSHOT_RENDER_MS,
     });
-    const narrowed = find === undefined ? snapshot : filterSnapshot(snapshot, find);
-    return this.#write(tab, 'snapshot', page.url(), annotateRefless(narrowed));
+  }
+
+  /**
+   * Render a page that was just disturbed: wait (bounded) for its document to
+   * report parsed, then render until two consecutive renders are identical, at
+   * most {@link SETTLE_RENDERS_MAX} times with {@link SETTLE_RENDER_GAP_MS}
+   * between them. The **last** render is the one returned, because it is the
+   * one whose references the page now answers to.
+   */
+  async #renderSettled(page: Page): Promise<string> {
+    // With a stand-in render there is no real document to wait for: the fake
+    // relay reports no lifecycle events, so the wait could only run out its
+    // bound (the same fixture limit the stand-in exists for).
+    if (this.#snapshotRender === undefined) {
+      await page
+        .waitForLoadState('domcontentloaded', { timeout: SETTLE_LOAD_WAIT_MS })
+        .catch(() => undefined);
+    }
+    let previous = await this.#render(page);
+    for (let taken = 1; taken < SETTLE_RENDERS_MAX; taken += 1) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_RENDER_GAP_MS));
+      const next = await this.#render(page);
+      if (next === previous) return next;
+      previous = next;
+    }
+    return previous;
   }
 
   /** One artefact into this session's output directory — `real.ts`'s naming, for the same reasons. */

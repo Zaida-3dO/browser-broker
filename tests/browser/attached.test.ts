@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 
@@ -2407,4 +2408,144 @@ test('modeFor: the kind decides when the caller knows it; the name fallback stan
   // Name-only callers keep the behaviour they had.
   assert.equal(modeFor('regular'), 'headed');
   assert.equal(modeFor('anything-else'), 'headless');
+});
+
+// ── A read just after the page moved is not answered from one render ──────
+//
+// `find` is a pure filter over the text one render returned, so "no match" is
+// only as good as the render under it. The fake relay cannot complete an
+// accessibility render, so `snapshotRender` stands in: it answers a half-built
+// tree for the first renders after a disturbance and the whole tree after.
+// The rows read the file the session wrote and count the renders, because the
+// bounded cost is half of the promise.
+
+const FULL_TREE = '- main\n  - button "Checkout" [ref=e3]';
+const HALF_TREE = '- main';
+const FIND_CHECKOUT = { kind: 'text', text: 'Checkout' } as const;
+
+/** A render stub: the first `partial` calls answer the half-built tree. */
+function renderStub(): { render: () => Promise<string>; calls: () => number; partial: number } {
+  const state = { calls: 0, partial: 0 };
+  return {
+    render: () => {
+      state.calls += 1;
+      if (state.partial > 0) {
+        state.partial -= 1;
+        return Promise.resolve(HALF_TREE);
+      }
+      return Promise.resolve(FULL_TREE);
+    },
+    calls: () => state.calls,
+    get partial() {
+      return state.partial;
+    },
+    set partial(value: number) {
+      state.partial = value;
+    },
+  };
+}
+
+async function liveWithRender(stub: ReturnType<typeof renderStub>): Promise<Live> {
+  return await live({
+    attachedActSites: ['example.com'],
+    pageSecretProbe: () => Promise.resolve(false),
+    snapshotRender: stub.render,
+  });
+}
+
+async function readFind(
+  session: Live['session'],
+  tab: TabHandle,
+  find: typeof FIND_CHECKOUT | { kind: 'text'; text: string },
+): Promise<string> {
+  const [result] = await session.read(tab, ['snapshot'], { snapshotFind: find });
+  assert.ok(result !== undefined);
+  return readFileSync(result.path, 'utf8');
+}
+
+test('a find read right after an act waits out a half-built page and returns the match', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await session.act(tab, { action: 'dialog', response: { accept: true } }, undefined, CALLER);
+    const afterAct = stub.calls();
+    stub.partial = 1; // the first render after the act is the half-built page
+    const text = await readFind(session, tab, FIND_CHECKOUT);
+    assert.match(text, /button "Checkout"/, 'the line that arrived a moment later is found');
+    const taken = stub.calls() - afterAct;
+    assert.ok(taken >= 2 && taken <= 3, `bounded renders inside the window, took ${String(taken)}`);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a find that still misses inside the window is retaken once before the miss is written', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await session.act(tab, { action: 'dialog', response: { accept: true } }, undefined, CALLER);
+    const afterAct = stub.calls();
+    stub.partial = 2; // two renders agree on the half-built page: agreement is not completeness
+    const text = await readFind(session, tab, FIND_CHECKOUT);
+    assert.match(text, /button "Checkout"/);
+    assert.equal(stub.calls() - afterAct, 3, 'two settle renders and exactly one retake');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a find for text the page never holds still says no match, in a bounded number of renders', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await session.act(tab, { action: 'dialog', response: { accept: true } }, undefined, CALLER);
+    const afterAct = stub.calls();
+    const text = await readFind(session, tab, { kind: 'text', text: 'Never on this page' });
+    assert.match(text, /^No line of the accessibility tree matched "Never on this page"/);
+    assert.ok(stub.calls() - afterAct <= 4, 'the retake is one, not a loop');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a find read long after the last disturbance renders exactly once', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    await session.act(tab, { action: 'dialog', response: { accept: true } }, undefined, CALLER);
+    await new Promise((resolve) => setTimeout(resolve, 1_700)); // past the settle window
+    const before = stub.calls();
+    const text = await readFind(session, tab, FIND_CHECKOUT);
+    assert.match(text, /button "Checkout"/);
+    assert.equal(stub.calls() - before, 1, 'a settled page costs one render');
+    const missBefore = stub.calls();
+    const miss = await readFind(session, tab, { kind: 'text', text: 'Never on this page' });
+    assert.match(miss, /^No line of the accessibility tree matched/);
+    assert.equal(stub.calls() - missBefore, 1, 'and a real miss on a settled page is not retaken');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a navigation the page made itself opens the settle window for the next read', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    pageNavigatesItself(ext, ext.lastCreatedTabId, 'https://example.com/after-the-click');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    stub.partial = 1;
+    const text = await readFind(session, tab, FIND_CHECKOUT);
+    assert.match(
+      text,
+      /button "Checkout"/,
+      'the click was a link: the read waited for the new page',
+    );
+  } finally {
+    session.detach().catch(() => undefined);
+  }
 });

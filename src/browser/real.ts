@@ -441,6 +441,15 @@ const REFLESS_HINT_MIN_LINES = 3;
 const NO_MATCH_MESSAGE_OPENING = 'No line of the accessibility tree matched ';
 
 /**
+ * Whether a filtered snapshot is {@link filterSnapshot}'s no-match message —
+ * the one answer a session that rendered while the page was still moving may
+ * want to look at a second time before it reports it.
+ */
+export function isNoMatchSnapshot(text: string): boolean {
+  return text.startsWith(NO_MATCH_MESSAGE_OPENING);
+}
+
+/**
  * Say so when a snapshot carries nothing that can be acted on.
  *
  * ── The failure this exists to prevent ──────────────────────────────────
