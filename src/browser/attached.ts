@@ -113,11 +113,13 @@ import type {
 } from './driver.ts';
 import {
   SECRET_FIELD_SELECTOR,
+  evaluateViaDebugger,
   holdsFocus,
   hostOf,
   readControlFacts,
   readFocusedControl,
   scanSecretField,
+  type DebuggerLine,
 } from './attached-facts.ts';
 import { readPngDimensions, renderNetworkLog, type NetworkEntry } from './render.ts';
 
@@ -754,6 +756,36 @@ export async function releaseHeldModifiers(page: Page, value: string): Promise<v
 }
 
 /**
+ * The in-page focus read. Self-contained, so it runs the same whether
+ * Playwright starts it or the debugger does (see `evaluateViaDebugger`).
+ */
+const readFocusChainInPage = (): FocusChainElement[] => {
+  const scope = globalThis as unknown as {
+    document: {
+      activeElement: {
+        tagName: string;
+        isContentEditable?: boolean;
+        shadowRoot?: unknown;
+        getAttribute: (name: string) => string | null;
+        hasAttribute: (name: string) => boolean;
+      } | null;
+    };
+  };
+  const element = scope.document.activeElement;
+  if (element === null) return [];
+  const role = element.getAttribute('role');
+  return [
+    {
+      tagName: element.tagName,
+      isContentEditable: element.isContentEditable === true,
+      hasShadowRoot: element.shadowRoot !== null && element.shadowRoot !== undefined,
+      role: role === null ? null : role.trim().toLowerCase(),
+      hasAriaValue: element.hasAttribute('aria-valuenow'),
+    },
+  ];
+};
+
+/**
  * The attached session.
  *
  * Reads and scrolls, and refuses everything else — see the header for the
@@ -1178,13 +1210,24 @@ export class AttachedBrowserSession implements BrowserSession {
           // The same fixed expression `real.ts` runs for the same reason: the
           // scroll is this service's instruction, byte-for-byte, and nothing
           // the caller wrote is part of it.
-          await page.evaluate(() => {
+          const scrollOnePage = (): void => {
             const scope = globalThis as unknown as {
               scrollBy: (x: number, y: number) => void;
               innerHeight: number;
             };
             scope.scrollBy(0, scope.innerHeight);
-          });
+          };
+          const send = this.#debuggerFor(page);
+          let scrolled = false;
+          if (send !== undefined) {
+            try {
+              await evaluateViaDebugger(send, scrollOnePage);
+              scrolled = true;
+            } catch {
+              // Ask the page itself below.
+            }
+          }
+          if (!scrolled) await page.evaluate(scrollOnePage);
         } else {
           await (await this.#locate(page, request.ref)).scrollIntoViewIfNeeded();
         }
@@ -1299,32 +1342,16 @@ export class AttachedBrowserSession implements BrowserSession {
    * here as an `<IFRAME>` tag and a shadow root on the host, and the
    * predicate turns both into a refusal.
    */
-  #readFocusChain(page: Page): Promise<readonly FocusChainElement[]> {
-    return page.evaluate(() => {
-      const scope = globalThis as unknown as {
-        document: {
-          activeElement: {
-            tagName: string;
-            isContentEditable?: boolean;
-            shadowRoot?: unknown;
-            getAttribute: (name: string) => string | null;
-            hasAttribute: (name: string) => boolean;
-          } | null;
-        };
-      };
-      const element = scope.document.activeElement;
-      if (element === null) return [];
-      const role = element.getAttribute('role');
-      return [
-        {
-          tagName: element.tagName,
-          isContentEditable: element.isContentEditable === true,
-          hasShadowRoot: element.shadowRoot !== null && element.shadowRoot !== undefined,
-          role: role === null ? null : role.trim().toLowerCase(),
-          hasAriaValue: element.hasAttribute('aria-valuenow'),
-        },
-      ];
-    });
+  async #readFocusChain(page: Page): Promise<readonly FocusChainElement[]> {
+    const send = this.#debuggerFor(page);
+    if (send !== undefined) {
+      try {
+        return await evaluateViaDebugger(send, readFocusChainInPage);
+      } catch {
+        // Ask the page itself below.
+      }
+    }
+    return await page.evaluate(readFocusChainInPage);
   }
 
   // ── Acting on a listed site ─────────────────────────────────────────────
@@ -1645,7 +1672,12 @@ export class AttachedBrowserSession implements BrowserSession {
       if (answer === null) throw new Error(`the element read could not describe "${ref}"`);
       return answer;
     }
-    return await readControlFacts(await this.#locate(page, ref), snapshot, ref);
+    return await readControlFacts(
+      await this.#locate(page, ref),
+      snapshot,
+      ref,
+      this.#debuggerFor(page),
+    );
   }
 
   /**
@@ -1662,7 +1694,7 @@ export class AttachedBrowserSession implements BrowserSession {
         return true;
       }
     }
-    return await scanSecretField(page);
+    return await scanSecretField(page, this.#debuggerFor(page));
   }
 
   /**
@@ -1680,7 +1712,7 @@ export class AttachedBrowserSession implements BrowserSession {
       }
     }
     try {
-      return await readFocusedControl(page);
+      return await readFocusedControl(page, this.#debuggerFor(page));
     } catch {
       return null;
     }
@@ -1704,7 +1736,7 @@ export class AttachedBrowserSession implements BrowserSession {
    * that moves focus of its own accord between characters of a sequential
    * type stays a documented residual (§13o of the design notes).
    */
-  async #holdFocused(locator: Locator, action: string): Promise<void> {
+  async #holdFocused(locator: Locator, action: string, ref: string): Promise<void> {
     if (this.#focusHoldsProbe !== undefined) {
       // The injected answer stands in for both steps: on the fake relay
       // neither a locator focus nor the in-page read completes, and the
@@ -1737,7 +1769,7 @@ export class AttachedBrowserSession implements BrowserSession {
     }
     let focused: boolean;
     try {
-      focused = await holdsFocus(locator);
+      focused = await holdsFocus(locator, ref, this.#debuggerFor(locator.page()));
     } catch {
       // A focus this read cannot see is a focus it does not vouch for.
       throw new AttachedError(
@@ -1780,7 +1812,7 @@ export class AttachedBrowserSession implements BrowserSession {
           this.#focusHoldsProbe === undefined
             ? await this.#locate(page, request.ref)
             : page.locator(`aria-ref=${request.ref}`);
-        await this.#holdFocused(typed, request.action);
+        await this.#holdFocused(typed, request.action, request.ref);
         if (this.#focusHoldsProbe === undefined) {
           await typed.pressSequentially(request.value);
         } else {
@@ -1822,7 +1854,7 @@ export class AttachedBrowserSession implements BrowserSession {
             this.#focusHoldsProbe === undefined
               ? await this.#locate(page, request.ref)
               : page.locator(`aria-ref=${request.ref}`);
-          await this.#holdFocused(pressed, request.action);
+          await this.#holdFocused(pressed, request.action, request.ref);
           try {
             if (this.#focusHoldsProbe === undefined) {
               await pressed.press(request.value);
@@ -2299,6 +2331,26 @@ export class AttachedBrowserSession implements BrowserSession {
   }
 
   // ── Resolution ──────────────────────────────────────────────────────────
+
+  /**
+   * A line into this page's debugger, for the reads that must work on a page
+   * that has replaced its own `eval` (see `attached-facts.ts`). Absent when
+   * the bridge cannot give one or the page is not a tab of this connection;
+   * the reads then go through Playwright alone, as they always did.
+   */
+  #debuggerFor(page: Page): DebuggerLine | undefined {
+    const readInTab = this.#bridge.readInTab?.bind(this.#bridge);
+    const utilityWorlds = this.#bridge.utilityWorlds?.bind(this.#bridge);
+    const handle = this.#identified.get(page);
+    const tabId = handle === undefined ? undefined : tabIdOf(handle);
+    if (readInTab === undefined || utilityWorlds === undefined || tabId === undefined) {
+      return undefined;
+    }
+    return {
+      send: (method, params) => readInTab(tabId, method, params),
+      worlds: () => utilityWorlds(tabId),
+    };
+  }
 
   #page(tab: TabHandle): Page {
     const held = this.#pages.get(tab.driverTabId);

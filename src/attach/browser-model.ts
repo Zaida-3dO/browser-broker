@@ -43,6 +43,9 @@ interface TabSession {
   childSessions: Set<string>;
 }
 
+/** What the automation library's isolated world is called: its contexts carry this, then a suffix of its own. */
+const UTILITY_WORLD_NAME = '__playwright_utility_world';
+
 export class BrowserModel {
   // Set only while a Playwright CDP connection is attached (see
   // `connectOverCDP`). Before that, any attempt to emit to Playwright is a
@@ -60,6 +63,12 @@ export class BrowserModel {
   // has registered a session; without this, the tab is attached — and reported
   // to the client — twice, and a real Playwright client refuses the duplicate.
   private readonly _attaching = new Map<number, Promise<TabSession>>();
+  // The automation library's own isolated world in each tab's documents, as
+  // the execution contexts the tab announced for it: tab id, then context id,
+  // then the frame it belongs to. Playwright keeps its element references on
+  // the elements it names, in that world and no other, so this is where a
+  // reader finds the element a reference means (see `AttachedRelay.utilityWorlds`).
+  private readonly _utilityWorlds = new Map<number, Map<number, string | undefined>>();
   private _autoAttach = false;
   private _nextSessionId = 1;
   private readonly _sendToExtension: (method: string, params: unknown[]) => Promise<unknown>;
@@ -137,6 +146,7 @@ export class BrowserModel {
     if (source.tabId === undefined) return;
     const tabSession = this._tabSessions.get(source.tabId);
     if (!tabSession) return;
+    if (!source.sessionId) this._noteExecutionContexts(source.tabId, method, params);
     const childSessionId = params?.sessionId as string | undefined;
     if (method === 'Target.attachedToTarget' && childSessionId) {
       tabSession.childSessions.add(childSessionId);
@@ -217,6 +227,57 @@ export class BrowserModel {
     ]);
   }
 
+  /**
+   * The execution contexts of the library's isolated world in a tab: the top
+   * document's (a page target's main frame is named by its target id) and
+   * every other frame's. Empty until the library has made them.
+   */
+  utilityWorlds(tabId: number): { top: number | undefined; frames: readonly number[] } {
+    const worlds = this._utilityWorlds.get(tabId);
+    const targetId = (this._tabSessions.get(tabId)?.targetInfo as { targetId?: string } | undefined)
+      ?.targetId;
+    let top: number | undefined;
+    const frames: number[] = [];
+    for (const [contextId, frameId] of worlds ?? []) {
+      if (top === undefined && frameId !== undefined && frameId === targetId) top = contextId;
+      else frames.push(contextId);
+    }
+    return { top, frames };
+  }
+
+  private _noteExecutionContexts(
+    tabId: number,
+    method: string,
+    params: Record<string, unknown> | undefined,
+  ): void {
+    if (method === 'Runtime.executionContextCreated') {
+      const context = params?.context as
+        | { id?: number; name?: string; auxData?: { frameId?: string } }
+        | undefined;
+      if (context?.id === undefined || !context.name?.startsWith(UTILITY_WORLD_NAME)) return;
+      let worlds = this._utilityWorlds.get(tabId);
+      if (!worlds) {
+        worlds = new Map();
+        this._utilityWorlds.set(tabId, worlds);
+      }
+      worlds.set(context.id, context.auxData?.frameId);
+    } else if (method === 'Runtime.executionContextDestroyed') {
+      this._utilityWorlds.get(tabId)?.delete(params?.executionContextId as number);
+    } else if (method === 'Runtime.executionContextsCleared') {
+      this._utilityWorlds.delete(tabId);
+    }
+  }
+
+  // Send one CDP command to a tab's own session, by the extension's tab id —
+  // for a caller that is not Playwright (see `AttachedRelay.readInTab`). The
+  // answer is the debugger's own, so it never passes through the page.
+  async sendToTab(tabId: number, method: string, params: unknown): Promise<unknown> {
+    if (!this._tabSessions.has(tabId)) {
+      throw new Error(`Tab ${tabId} has no debugging session on this connection`);
+    }
+    return await this._sendToExtension('chrome.debugger.sendCommand', [{ tabId }, method, params]);
+  }
+
   // Forward a CDP command from Playwright to the tab its sessionId resolves to.
   async sendCommand(sessionId: string, method: string, params: unknown): Promise<unknown> {
     let tabSession = this._findTabSession((s) => s.sessionId === sessionId);
@@ -275,6 +336,7 @@ export class BrowserModel {
     const tabSession = this._tabSessions.get(tabId);
     if (!tabSession) return;
     this._tabSessions.delete(tabId);
+    this._utilityWorlds.delete(tabId);
     this._emit({
       method: 'Target.detachedFromTarget',
       params: {

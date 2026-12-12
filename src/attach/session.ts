@@ -51,6 +51,22 @@ export interface AttachedBridge {
   extensionProtocolVersion(): number | undefined;
   waitForExtension(timeoutMs?: number): Promise<void>;
   openConnectPage(request: { browserPath: string; profileDirectory?: string }): void;
+  /**
+   * Send one evaluation command (`Runtime.evaluate`, `Runtime.callFunctionOn`
+   * or `Runtime.releaseObjectGroup`) to a tab's debugger and return its raw
+   * answer. The way the session reads a page that has replaced its own
+   * `eval`, which Playwright's evaluate cannot get past. Absent on a bridge
+   * that cannot do it; the session then reads through Playwright alone.
+   */
+  readInTab?(tabId: number, method: string, params: unknown): Promise<unknown>;
+  /**
+   * The execution contexts of the automation library's own isolated world in a
+   * tab: the top document's, and each other frame's. A page cannot reach or
+   * change that world, and the library keeps its element references there, so
+   * it is where a reference is turned back into an element. Present with
+   * {@link readInTab}.
+   */
+  utilityWorlds?(tabId: number): { top: number | undefined; frames: readonly number[] };
   tabs(): readonly OwnedTab[];
   isOurs(tabId: number): boolean;
   isOursByTargetId(targetId: string): boolean;

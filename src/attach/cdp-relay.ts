@@ -102,6 +102,13 @@ const STATE_WRITING_METHODS: ReadonlySet<string> = new Set([
   'Storage.clearDataForOrigin',
 ]);
 
+/** The debugger commands {@link AttachedRelay.readInTab} lets through. */
+const TAB_READ_METHODS: ReadonlySet<string> = new Set([
+  'Runtime.evaluate',
+  'Runtime.callFunctionOn',
+  'Runtime.releaseObjectGroup',
+]);
+
 /**
  * One live attached session's listener: a loopback port that exists only for
  * the life of the bridge, speaking CDP on one uuid path and the extension's
@@ -320,6 +327,26 @@ export class AttachedRelay {
     for (const listener of this._listeners.get(event) ?? []) {
       listener(...args);
     }
+  }
+
+  /**
+   * One of the few debugger commands the session may send to a tab itself,
+   * rather than through Playwright. A page that replaces its own `eval` makes
+   * every Playwright evaluate throw, and the guards' reads are evaluates; the
+   * debugger compiles what it is given, so these reach the page whatever the
+   * page did to its globals. Only the evaluation commands pass, and nothing
+   * that writes browsing state is among them.
+   */
+  readInTab(tabId: number, method: string, params: unknown): Promise<unknown> {
+    if (!TAB_READ_METHODS.has(method)) {
+      return Promise.reject(new Error(`${method} is not a read the session may send to a tab`));
+    }
+    return this._handler.model.sendToTab(tabId, method, params);
+  }
+
+  /** Where in a tab the library's own isolated world is: see `AttachedBridge.utilityWorlds`. */
+  utilityWorlds(tabId: number): { top: number | undefined; frames: readonly number[] } {
+    return this._handler.model.utilityWorlds(tabId);
   }
 
   // ─── ownership mirror ─────────────────────────────────────────────────

@@ -17,6 +17,8 @@
 // Every in-page function below is **self-contained**: it is serialised and
 // run in the page, so it may reference nothing from this module, and it
 // returns plain data — the decision stays on this side of the bridge.
+import { randomUUID } from 'node:crypto';
+
 import type { Locator, Page } from 'playwright-core';
 
 import type { ActTarget } from '../attach/gate.ts';
@@ -28,6 +30,110 @@ export function hostOf(url: string): string {
   } catch {
     return '';
   }
+}
+
+// ── Reading through the debugger when the page will not be evaluated in ─────
+//
+// Playwright starts every evaluate by handing the page's own `eval` a string.
+// A page that replaces `eval` with a function that throws — banking sites do —
+// answers every evaluate with that throw, and a guard that cannot read what
+// it is guarding must refuse. The debugger compiles what it is given and never
+// asks the page, so the same self-contained functions can run there, in the
+// library's own isolated world (which a page can neither see nor change): the
+// data they return is identical, only the way they are started differs.
+
+/** A line into one tab's debugger, wired by the session to its bridge. */
+export interface DebuggerLine {
+  /** Send one evaluation command to the tab's debugger. */
+  send(method: string, params: Record<string, unknown>): Promise<unknown>;
+  /** The library's isolated-world contexts in the tab: the top document's, then every other frame's. */
+  worlds(): { readonly top: number | undefined; readonly frames: readonly number[] };
+}
+
+interface RemoteObject {
+  readonly value?: unknown;
+}
+
+function valueOfAnswer(answer: unknown): unknown {
+  const body = (answer ?? {}) as {
+    result?: RemoteObject;
+    exceptionDetails?: { text?: string; exception?: { description?: string } };
+  };
+  if (body.exceptionDetails !== undefined) {
+    const detail = body.exceptionDetails.exception?.description ?? body.exceptionDetails.text;
+    throw new Error(`the page read failed in the debugger: ${detail ?? 'no detail'}`);
+  }
+  return body.result?.value;
+}
+
+/**
+ * Run an expression in the top document's isolated world, or in the page's own
+ * world when the library has made no isolated one, and return its value.
+ */
+async function evaluateOnLine(line: DebuggerLine, expression: string, contextId?: number) {
+  const context = contextId ?? line.worlds().top;
+  const answer = await line.send('Runtime.evaluate', {
+    expression,
+    returnByValue: true,
+    ...(context === undefined ? {} : { contextId: context }),
+  });
+  return valueOfAnswer(answer);
+}
+
+/** Run one self-contained function on the top document, optionally on a value. */
+export async function evaluateViaDebugger<T>(
+  line: DebuggerLine,
+  fn: (...args: never[]) => T,
+  arg?: unknown,
+): Promise<T> {
+  const call = arg === undefined ? '' : JSON.stringify(arg);
+  return (await evaluateOnLine(line, `(${fn.toString()})(${call})`)) as T;
+}
+
+/**
+ * Run one self-contained function on the element a reference names, through
+ * the debugger. **`found: false` is "this read cannot say"**, never an answer:
+ * the reference is in no world the library has made, or more than one element
+ * claims it, and the caller reads another way or refuses.
+ *
+ * The library names an element by writing the reference onto it, in its own
+ * isolated world (`_ariaRef`), and resolves a reference by the same lookup. So
+ * the element is found by asking that world for the one element that carries
+ * the reference, and the function runs on that very node: the control that is
+ * read is the control the call will act on, never a second lookup by name or
+ * place that could land elsewhere. The search covers open shadow trees, as the
+ * library's own snapshot does, and each frame in its own world.
+ */
+export async function readElementViaDebugger<T>(
+  line: DebuggerLine,
+  ref: string,
+  fn: (element: unknown) => T,
+): Promise<{ readonly found: true; readonly value: T } | { readonly found: false }> {
+  const { top, frames } = line.worlds();
+  const expression = `(() => {
+    const ref = ${JSON.stringify(ref)};
+    const found = [];
+    const visit = (root) => {
+      const all = root.querySelectorAll('*');
+      for (let i = 0; i < all.length; i += 1) {
+        const element = all[i];
+        if (element._ariaRef !== undefined && element._ariaRef.ref === ref) found.push(element);
+        if (element.shadowRoot) visit(element.shadowRoot);
+      }
+    };
+    visit(document);
+    if (found.length === 0) return { found: false };
+    if (found.length > 1) return { found: false, ambiguous: true };
+    return { found: true, value: (${fn.toString()})(found[0]) };
+  })()`;
+  for (const context of [...(top === undefined ? [] : [top]), ...frames]) {
+    const answer = (await evaluateOnLine(line, expression, context)) as
+      | { found: boolean; ambiguous?: boolean; value?: T }
+      | undefined;
+    if (answer?.ambiguous === true) return { found: false };
+    if (answer?.found === true) return { found: true, value: answer.value as T };
+  }
+  return { found: false };
 }
 
 // ── The in-page control read ───────────────────────────────────────────────
@@ -339,8 +445,19 @@ export async function readControlFacts(
   locator: Locator,
   snapshot?: string,
   ref?: string,
+  line?: DebuggerLine,
 ): Promise<ActTarget> {
-  const raw = await locator.evaluate(READ_CONTROL);
+  let raw: RawControl | undefined;
+  if (line !== undefined && ref !== undefined) {
+    try {
+      const viaDebugger = await readElementViaDebugger(line, ref, READ_CONTROL);
+      if (viaDebugger.found) raw = viaDebugger.value;
+    } catch {
+      // The debugger read could not be made; the page read below still can on
+      // a page that lets itself be evaluated in, and refuses on one that does not.
+    }
+  }
+  raw ??= await locator.evaluate(READ_CONTROL);
   const snap =
     snapshot === undefined || ref === undefined ? undefined : readSnapshotControl(snapshot, ref);
   return controlFacts(raw, snap);
@@ -355,7 +472,18 @@ export async function readControlFacts(
  * this read cannot enter. Nothing focused, or the page itself, answers a
  * plain non-control.
  */
-export async function readFocusedControl(page: Page): Promise<ActTarget | null> {
+export async function readFocusedControl(
+  page: Page,
+  line?: DebuggerLine,
+): Promise<ActTarget | null> {
+  if (line !== undefined) {
+    try {
+      const raw = (await evaluateOnLine(line, FOCUSED_RAW_EXPRESSION)) as RawControl | null;
+      return raw === null ? { tag: 'body' } : focusedFacts(raw);
+    } catch {
+      // Read through the page below, which refuses on its own where it cannot.
+    }
+  }
   const handle = await page.evaluateHandle(
     () =>
       (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement,
@@ -364,13 +492,24 @@ export async function readFocusedControl(page: Page): Promise<ActTarget | null> 
     const element = handle.asElement();
     if (element === null) return { tag: 'body' };
     const raw = await element.evaluate(READ_CONTROL);
-    if (raw.tag === 'iframe' || raw.tag === 'frame' || raw.hasShadowRoot) return null;
-    if (raw.tag === 'body' || raw.tag === 'html') return { tag: 'body' };
-    return controlFacts(raw);
+    return focusedFacts(raw);
   } finally {
     await handle.dispose().catch(() => undefined);
   }
 }
+
+/** The focused control's facts from one raw read, or `null` where a boundary hides it. */
+function focusedFacts(raw: RawControl): ActTarget | null {
+  if (raw.tag === 'iframe' || raw.tag === 'frame' || raw.hasShadowRoot) return null;
+  if (raw.tag === 'body' || raw.tag === 'html') return { tag: 'body' };
+  return controlFacts(raw);
+}
+
+/** The same focused-element read, started through the debugger: the raw read, or `null` with nothing focused. */
+const FOCUSED_RAW_EXPRESSION = `(() => {
+  const element = document.activeElement;
+  return element === null ? null : (${READ_CONTROL.toString()})(element);
+})()`;
 
 // ── Does this control actually hold the focus ─────────────────────────────
 
@@ -425,7 +564,19 @@ export const HOLDS_FOCUS = (element: unknown): boolean => {
  * element, and the keys would go wherever focus actually sits — a password
  * box holding the cursor, or the page body and its site shortcuts.
  */
-export async function holdsFocus(locator: Locator): Promise<boolean> {
+export async function holdsFocus(
+  locator: Locator,
+  ref?: string,
+  line?: DebuggerLine,
+): Promise<boolean> {
+  if (line !== undefined && ref !== undefined) {
+    try {
+      const viaDebugger = await readElementViaDebugger(line, ref, HOLDS_FOCUS);
+      if (viaDebugger.found) return viaDebugger.value;
+    } catch {
+      // Read through the page below.
+    }
+  }
   return await locator.evaluate(HOLDS_FOCUS);
 }
 
@@ -464,30 +615,40 @@ interface ScanRoot {
  * that cannot rule a field out cannot be submitted through. A page that will
  * not answer at all counts the same way.
  */
-export async function scanSecretField(page: Page): Promise<boolean> {
+export async function scanSecretField(page: Page, line?: DebuggerLine): Promise<boolean> {
+  if (line !== undefined) {
+    try {
+      return await evaluateViaDebugger(line, scanForSecretField, SECRET_FIELD_SELECTOR);
+    } catch {
+      // Ask the page itself below; a page that answers neither counts as holding one.
+    }
+  }
   try {
-    return await page.evaluate((selector: string) => {
-      const found = (root: ScanRoot): boolean => {
-        if (root.querySelector(selector) !== null) return true;
-        const all = root.querySelectorAll('*');
-        for (let i = 0; i < all.length; i += 1) {
-          const el = all[i];
-          if (el === undefined) continue;
-          if (el.shadowRoot !== null && el.shadowRoot !== undefined && found(el.shadowRoot)) {
-            return true;
-          }
-          const kind = el.tagName.toLowerCase();
-          if (kind === 'iframe' || kind === 'frame') {
-            const inner = el.contentDocument;
-            if (inner === null || inner === undefined) return true;
-            if (found(inner)) return true;
-          }
-        }
-        return false;
-      };
-      return found((globalThis as unknown as { document: ScanRoot }).document);
-    }, SECRET_FIELD_SELECTOR);
+    return await page.evaluate(scanForSecretField, SECRET_FIELD_SELECTOR);
   } catch {
     return true;
   }
 }
+
+/** The in-page scan: self-contained, so it runs the same through Playwright or the debugger. */
+const scanForSecretField = (selector: string): boolean => {
+  const found = (root: ScanRoot): boolean => {
+    if (root.querySelector(selector) !== null) return true;
+    const all = root.querySelectorAll('*');
+    for (let i = 0; i < all.length; i += 1) {
+      const el = all[i];
+      if (el === undefined) continue;
+      if (el.shadowRoot !== null && el.shadowRoot !== undefined && found(el.shadowRoot)) {
+        return true;
+      }
+      const kind = el.tagName.toLowerCase();
+      if (kind === 'iframe' || kind === 'frame') {
+        const inner = el.contentDocument;
+        if (inner === null || inner === undefined) return true;
+        if (found(inner)) return true;
+      }
+    }
+    return false;
+  };
+  return found((globalThis as unknown as { document: ScanRoot }).document);
+};

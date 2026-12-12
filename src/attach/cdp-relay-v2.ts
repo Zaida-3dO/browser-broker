@@ -122,11 +122,15 @@ export class ExtensionProtocolV2 {
         break;
       }
       case 'chrome.debugger.onDetach': {
+        // The extension sends the reason as a bare string (`target_closed`);
+        // Chrome's own event carries it the same way. An object with a
+        // `reason` is read too, so a different sender is not lost either.
         const [source, details] = (params ?? []) as [
           DebuggerSource,
-          { reason?: string } | undefined,
+          string | { reason?: string } | undefined,
         ];
-        this.model.onDebuggerDetach(source, details?.reason ?? 'detached');
+        const reason = typeof details === 'string' ? details : details?.reason;
+        this.model.onDebuggerDetach(source, reason ?? 'detached');
         break;
       }
       case 'chrome.tabs.onCreated': {
