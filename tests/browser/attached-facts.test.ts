@@ -10,9 +10,11 @@ import {
   controlFacts,
   holdsFocus,
   readControlFacts,
+  readElementViaDebugger,
   readFocusedControl,
   readSnapshotControl,
   scanSecretField,
+  type DebuggerLine,
   type RawControl,
 } from '../../src/browser/attached-facts.ts';
 import { browserAvailable, skipReason } from '../helpers/browser.ts';
@@ -546,6 +548,130 @@ test(
       await withPage(html, async (page) => {
         await page.waitForLoadState('load');
         assert.equal(await scanSecretField(page), expected, html);
+      });
+    }
+  },
+);
+
+// ── a page that replaces its own eval ──────────────────────────────────────
+
+/**
+ * A line into one tab's debugger, made the way the broker's relay makes it:
+ * commands go to the tab itself, and the library's isolated worlds are the
+ * execution contexts the tab announced under the library's name.
+ */
+async function debuggerLineFor(page: Page): Promise<DebuggerLine> {
+  const cdp = await page.context().newCDPSession(page);
+  const worlds = new Map<number, string | undefined>();
+  cdp.on('Runtime.executionContextCreated', ({ context }) => {
+    if (context.name.startsWith('__playwright_utility_world')) {
+      worlds.set(context.id, (context.auxData as { frameId?: string } | undefined)?.frameId);
+    }
+  });
+  cdp.on('Runtime.executionContextDestroyed', ({ executionContextId }) => {
+    worlds.delete(executionContextId);
+  });
+  await cdp.send('Runtime.enable');
+  const { frameTree } = await cdp.send('Page.getFrameTree');
+  const mainFrame = frameTree.frame.id;
+  return {
+    send: (method, params) => cdp.send(method as never, params as never),
+    worlds: () => {
+      let top: number | undefined;
+      const frames: number[] = [];
+      for (const [id, frameId] of worlds) {
+        if (frameId === mainFrame && top === undefined) top = id;
+        else frames.push(id);
+      }
+      return { top, frames };
+    },
+  };
+}
+
+test(
+  'a page that replaces eval: the control read, the secret scan, the focus proof and the password guard all still answer through the debugger',
+  { skip: available ? false : skipReason() },
+  async () => {
+    const login = `<button id="menu">Statements</button>
+       <input id="user" type="text" autocomplete="username" aria-label="User ID">
+       <input id="pass" type="password" autocomplete="current-password" aria-label="Password">
+       <iframe srcdoc="<button>Downloads</button>"></iframe>`;
+    const plain = `<button id="menu">Statements</button><input id="user" type="text" aria-label="User ID">`;
+    for (const [html, secret] of [
+      [login, true],
+      [plain, false],
+    ] as const) {
+      await withPage(html, async (page) => {
+        await page.waitForLoadState('load');
+        // What banking sites do: every string evaluate now throws.
+        await page.evaluate(() => {
+          (globalThis as unknown as { eval: () => never }).eval = () => {
+            throw new Error('eval is disabled');
+          };
+        });
+        const line = await debuggerLineFor(page);
+        const { snapshot } = await refOf(page, /button "Statements"/);
+        const refFor = (pattern: RegExp): string => {
+          const found = snapshot.split('\n').find((l) => pattern.test(l));
+          const ref = found === undefined ? undefined : /\[ref=([^\]]+)\]/.exec(found)?.[1];
+          assert.ok(ref, `no ref for ${String(pattern)} in:\n${snapshot}`);
+          return ref;
+        };
+        const locatorFor = (ref: string): Locator => page.locator(`aria-ref=${ref}`);
+
+        // The control: without the debugger the page read throws, which is
+        // what made every act refuse.
+        const menu = refFor(/button "Statements"/);
+        await assert.rejects(
+          readControlFacts(locatorFor(menu), snapshot, menu),
+          /eval is disabled/,
+        );
+
+        const rows: [RegExp, string][] = [
+          [/button "Statements"/, 'allow'],
+          [/textbox "User ID"/, 'allow'],
+        ];
+        if (secret) {
+          rows.push([/textbox "Password"/, 'attached.field_forbidden']);
+          // Read in its own frame's world: its host is the frame's, which is not a listed site.
+          rows.push([/button "Downloads"/, 'attached.act_site_off_list']);
+        }
+        for (const [pattern, expected] of rows) {
+          const ref = refFor(pattern);
+          const facts = await readControlFacts(locatorFor(ref), snapshot, ref, line);
+          assert.equal(verdict('click', facts), expected, String(pattern));
+        }
+
+        // A ref nothing carries reads as "cannot say", never as a clean control.
+        assert.deepEqual(await readElementViaDebugger(line, 'e9999', () => 1), { found: false });
+
+        // The page scan: without the debugger an unreadable page counts as
+        // holding a secret field; with it the page is read as it is.
+        assert.equal(await scanSecretField(page), true, 'unreadable page fails closed');
+        assert.equal(await scanSecretField(page, line), secret);
+
+        // The focus proof and the focused-control read.
+        const user = refFor(/textbox "User ID"/);
+        await locatorFor(user).focus();
+        assert.equal(await holdsFocus(locatorFor(user), user, line), true);
+        assert.equal(await holdsFocus(locatorFor(menu), menu, line), false);
+        assert.equal((await readFocusedControl(page, line))?.inputType, 'text');
+        if (secret) {
+          await page.locator('#pass').focus();
+          const focused = await readFocusedControl(page, line);
+          assert.equal(focused?.inputType, 'password');
+          assert.equal(
+            decide({
+              siteHost: 'example.com',
+              verb: 'press',
+              value: 'h',
+              ...(focused === null ? {} : { focusedControl: focused }),
+              pageHasSecretField: true,
+              actSites: SITES,
+            }).decision,
+            'attached.field_forbidden',
+          );
+        }
       });
     }
   },

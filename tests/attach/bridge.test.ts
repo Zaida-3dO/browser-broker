@@ -137,6 +137,54 @@ test('his Cancel on the debugger bar arrives as debuggerDetached', async () => {
   }
 });
 
+test('a debugger detach names its reason whether the extension sends a bare string, an object or nothing', async () => {
+  const { bridge, ext } = await connectedBridge();
+  try {
+    const cases: readonly { sent: unknown; reason: string }[] = [
+      { sent: 'target_closed', reason: 'target_closed' },
+      { sent: { reason: 'canceled by the user' }, reason: 'canceled by the user' },
+      { sent: {}, reason: 'detached' },
+      { sent: undefined, reason: 'detached' },
+    ];
+    const details: DebuggerDetachedDetail[] = [];
+    bridge.on('debuggerDetached', (detail) => details.push(detail));
+    for (const [index, { sent, reason }] of cases.entries()) {
+      const tabId = 40 + index;
+      ext.sendEvent('chrome.tabs.onCreated', [{ id: tabId, url: 'https://example.com/d' }]);
+      ext.sendEvent('chrome.debugger.onDetach', [{ tabId }, sent]);
+      await waitUntil(() => details.length === index + 1, `detach ${index + 1}`);
+      assert.deepEqual(details[index], { tabId, reason }, JSON.stringify(sent));
+    }
+  } finally {
+    bridge.close();
+  }
+});
+
+test('a tab the extension announces again after a detach is reported as drivable again, once, and only then', async () => {
+  const { bridge, ext } = await connectedBridge();
+  try {
+    const back: number[] = [];
+    bridge.on('debuggerReattached', ({ tabId }) => back.push(tabId));
+    // Announced twice with no detach between: nothing was lost, so nothing returns.
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 61, url: 'https://example.com/a' }]);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 61, url: 'https://example.com/a' }]);
+    // Detached, then announced: it returns, and announcing again does not repeat it.
+    ext.sendEvent('chrome.debugger.onDetach', [{ tabId: 61 }, 'target_closed']);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 61, url: 'https://example.com/a' }]);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 61, url: 'https://example.com/a' }]);
+    // Detached, then closed for good: a later tab with that id is a new tab.
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 62, url: 'https://example.com/b' }]);
+    ext.sendEvent('chrome.debugger.onDetach', [{ tabId: 62 }, 'target_closed']);
+    ext.sendEvent('chrome.tabs.onRemoved', [62]);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 62, url: 'https://example.com/b' }]);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 63, url: 'https://example.com/c' }]);
+    await waitUntil(() => bridge.isOurs(63), 'the last announcement');
+    assert.deepEqual(back, [61]);
+  } finally {
+    bridge.close();
+  }
+});
+
 test('extension disconnect is an event, and the bridge stays refused while off', async () => {
   const bridge = await connect({ clientName: 'a lease', extensionId: EXTENSION_ID });
   const events: string[] = [];

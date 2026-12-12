@@ -2342,6 +2342,15 @@ test('his Cancel on the debugger bar makes the tab undrivable without closing an
       (await session.listTabs()).map((handle) => handle.driverTabId),
       [tab.driverTabId],
     );
+
+    // The extension announces the tab again once it has taken it back; the
+    // tab pairs with its new page under the same handle and answers again.
+    const back = new Promise<void>((resolve) => {
+      bridge.on('debuggerReattached', () => resolve());
+    });
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: tabId, url: 'https://example.com/' }]);
+    await back;
+    await session.read(tab, ['console']);
   } finally {
     session.detach().catch(() => undefined);
   }

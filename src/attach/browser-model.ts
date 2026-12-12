@@ -77,6 +77,10 @@ export class BrowserModel {
   onTabsChanged: (() => void) | undefined;
   /** Fired when Chrome detaches the debugger from a tab (his Cancel). */
   onDebuggerDetached: ((tabId: number, reason: string) => void) | undefined;
+  /** Fired when the extension announces a tab again after its debugger was detached. */
+  onDebuggerReattached: ((tabId: number) => void) | undefined;
+  // Tabs whose debugger was detached and that have not been announced since.
+  private readonly _detachedTabs = new Set<number>();
 
   constructor(sendToExtension: (method: string, params: unknown[]) => Promise<unknown>) {
     this._sendToExtension = sendToExtension;
@@ -124,6 +128,10 @@ export class BrowserModel {
     if (tab.id === undefined) return;
     this._knownTabs.set(tab.id, tab);
     this.onTabsChanged?.();
+    // The extension announces a tab again once it has taken it back (it does
+    // so a moment after a `target_closed` detach), so the tab is drivable
+    // again from here and whoever marked it detached may let that go.
+    if (this._detachedTabs.delete(tab.id)) this.onDebuggerReattached?.(tab.id);
     if (this._autoAttach) {
       void this._attachTab(tab.id).catch(() => {
         // An attach failure leaves the tab listed but undebuggable; Playwright
@@ -134,6 +142,7 @@ export class BrowserModel {
 
   onTabRemoved(tabId: number): void {
     this._knownTabs.delete(tabId);
+    this._detachedTabs.delete(tabId);
     this.onTabsChanged?.();
     this._detachTab(tabId);
   }
@@ -160,6 +169,7 @@ export class BrowserModel {
   onDebuggerDetach(source: DebuggerSource, reason = 'detached'): void {
     if (source.tabId !== undefined) {
       this._detachTab(source.tabId);
+      this._detachedTabs.add(source.tabId);
       this.onDebuggerDetached?.(source.tabId, reason);
     }
   }
@@ -252,8 +262,7 @@ export class BrowserModel {
   ): void {
     if (method === 'Runtime.executionContextCreated') {
       const context = params?.context as
-        | { id?: number; name?: string; auxData?: { frameId?: string } }
-        | undefined;
+        { id?: number; name?: string; auxData?: { frameId?: string } } | undefined;
       if (context?.id === undefined || !context.name?.startsWith(UTILITY_WORLD_NAME)) return;
       let worlds = this._utilityWorlds.get(tabId);
       if (!worlds) {

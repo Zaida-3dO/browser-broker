@@ -494,9 +494,12 @@ export function decide(input: GateInput): GateDecision {
     if (grant === undefined) {
       // The agent's path: the seam was never engaged. The ask is the
       // answer — the owner does the step via `browser_sign_in`.
+      const matched = consequenceOf(control);
       return refusal(
         'attached.needs_owner',
-        'This step is consequential, so the owner does it: call browser_sign_in with what to press.',
+        `This step is consequential${
+          matched === undefined ? '' : ` (the word "${matched.word}" in its ${matched.source})`
+        }, so the owner does it: call browser_sign_in with what to press.`,
       );
     }
     if (!grantHolds) {
@@ -943,24 +946,48 @@ export function isConsequentialText(text: string | undefined): boolean {
   return namesConsequence(tokens(text));
 }
 
-function namesConsequence(words: readonly string[]): boolean {
+/** The table word (or pair) the words match, or `undefined` when they name no consequence. */
+function consequenceWord(words: readonly string[]): string | undefined {
   const seen = new Set(words);
   for (const word of words) {
-    if (CONSEQUENCE_FORMS.has(word)) return true;
+    if (CONSEQUENCE_FORMS.has(word)) return word;
   }
   for (const [a, b] of CONSEQUENCE_PAIRS) {
-    if (seen.has(a) && seen.has(b)) return true;
+    if (seen.has(a) && seen.has(b)) return `${a} ${b}`;
   }
-  return false;
+  return undefined;
+}
+
+function namesConsequence(words: readonly string[]): boolean {
+  return consequenceWord(words) !== undefined;
+}
+
+/**
+ * Which table word made a control consequential, and where on the control it
+ * was read: its own name, its role, or the text on and inside it. Only the
+ * table's own word is returned, never the page's text, so the answer can be
+ * handed to an agent as it is.
+ */
+function consequenceOf(
+  control: ActTarget | undefined,
+): { word: string; source: string } | undefined {
+  if (!control) return undefined;
+  const sources: readonly [string, readonly string[]][] = [
+    ['name', tokens(control.accessibleName)],
+    ['role', tokens(control.role)],
+    ['text on or inside it', (control.names ?? []).flatMap(tokens)],
+  ];
+  for (const [source, words] of sources) {
+    const word = consequenceWord(words);
+    if (word !== undefined) return { word, source };
+  }
+  // A pair can span the sources, which no single one names.
+  const word = consequenceWord(sources.flatMap(([, words]) => words));
+  return word === undefined ? undefined : { word, source: 'name and text together' };
 }
 
 function isConsequential(control: ActTarget | undefined): boolean {
-  if (!control) return false;
-  return namesConsequence([
-    ...tokens(control.accessibleName),
-    ...tokens(control.role),
-    ...(control.names ?? []).flatMap(tokens),
-  ]);
+  return consequenceOf(control) !== undefined;
 }
 
 /** `select` names its consequence in the **option chosen**, not only in the control. */

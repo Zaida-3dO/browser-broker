@@ -35,6 +35,8 @@ export interface BridgeEventListeners {
   extensionDisconnected: (reason: string) => void;
   tabsChanged: (tabs: readonly OwnedTab[]) => void;
   debuggerDetached: (detail: DebuggerDetachedDetail) => void;
+  /** The extension took a detached tab back: it can be driven again. */
+  debuggerReattached: (detail: { tabId: number }) => void;
 }
 
 /**

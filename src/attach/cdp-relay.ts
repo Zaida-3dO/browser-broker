@@ -68,6 +68,7 @@ export interface RelayEventListeners {
   extensionDisconnected: (reason: string) => void;
   tabsChanged: (tabs: readonly ExtensionTab[]) => void;
   debuggerDetached: (detail: DebuggerDetachedDetail) => void;
+  debuggerReattached: (detail: { tabId: number }) => void;
 }
 
 export interface DebuggerDetachedDetail {
@@ -156,6 +157,9 @@ export class AttachedRelay {
     };
     this._handler.model.onDebuggerDetached = (tabId, reason) => {
       this._emit('debuggerDetached', { tabId, reason } satisfies DebuggerDetachedDetail);
+    };
+    this._handler.model.onDebuggerReattached = (tabId) => {
+      this._emit('debuggerReattached', { tabId });
     };
 
     // Two doors, two paths. The extension path's uuid travels — it rides

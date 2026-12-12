@@ -978,6 +978,12 @@ export class AttachedBrowserSession implements BrowserSession {
         this.#identified.delete(page);
       }
     });
+    // The extension announces a tab again once it has taken it back. The mark
+    // is let go so the tab pairs with the page Playwright makes for it, under
+    // the same handle: the lease's tab is usable again rather than lost.
+    this.#bridge.on('debuggerReattached', ({ tabId }) => {
+      this.#detached.delete(tabId);
+    });
   }
 
   describe(): BrowserDescription {

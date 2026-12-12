@@ -661,6 +661,22 @@ const rows: Row[] = [
     target: { accessibleName: 'Cancel order', role: 'button' },
     expect: 'attached.needs_owner',
   },
+  // The refusal says which table word it matched and where, and only ever the
+  // table's own word: the page's text is never echoed to the agent.
+  {
+    name: 'a refusal names the table word and that it was in the name of the control',
+    verb: 'click',
+    target: { accessibleName: 'Cancel order', role: 'button' },
+    expect: 'attached.needs_owner',
+    message: 'the word "cancel" in its name',
+  },
+  {
+    name: 'a refusal names the word found in the text under a control with a harmless name',
+    verb: 'click',
+    target: { accessibleName: 'Download', role: 'button', names: ['Download', 'Pay later'] },
+    expect: 'attached.needs_owner',
+    message: 'in its text on or inside it',
+  },
   {
     name: 'a click named "Cancellation policy" is not a cancel (word, not substring)',
     verb: 'click',
