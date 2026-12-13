@@ -2343,14 +2343,87 @@ test('his Cancel on the debugger bar makes the tab undrivable without closing an
       [tab.driverTabId],
     );
 
-    // The extension announces the tab again once it has taken it back; the
-    // tab pairs with its new page under the same handle and answers again.
+    // Announcing the tab again does not undo his Cancel: it stays off, with the
+    // same reason, and nothing is attached to it again.
+    const attachesBefore = ext.calls.filter(
+      (call) => call.method === 'chrome.debugger.attach',
+    ).length;
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: tabId, url: 'https://example.com/' }]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(
+      ext.calls.filter((call) => call.method === 'chrome.debugger.attach').length,
+      attachesBefore,
+    );
+    await assert.rejects(
+      session.read(tab, ['console']),
+      (error: unknown) => error instanceof Error && error.message.includes('canceled'),
+    );
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a tab the browser closed the target of is taken back by the extension: it answers again, but its old references are not honoured until the page is read', async () => {
+  const stub = renderStub();
+  const { bridge, ext, session } = await liveWithRender(stub);
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const tabId = Number(tab.driverTabId.slice(4));
+    const delivered = new Promise<void>((resolve) => {
+      bridge.on('debuggerDetached', () => resolve());
+    });
+    ext.sendEvent('chrome.debugger.onDetach', [{ tabId }, 'target_closed']);
+    await delivered;
+    await assert.rejects(
+      session.read(tab, ['console']),
+      (error: unknown) => error instanceof Error && error.message.includes('target_closed'),
+    );
+
     const back = new Promise<void>((resolve) => {
       bridge.on('debuggerReattached', () => resolve());
     });
     ext.sendEvent('chrome.tabs.onCreated', [{ id: tabId, url: 'https://example.com/' }]);
     await back;
     await session.read(tab, ['console']);
+
+    // The new page numbers its elements afresh: an old reference is refused
+    // outright until the agent has read the page again.
+    const staleRef = (error: unknown): boolean =>
+      error instanceof AttachedError && error.rule === 'act.ref_resolves';
+    await assert.rejects(session.act(tab, { action: 'click', ref: 'e1' }), staleRef);
+    await session.read(tab, ['snapshot']);
+    await session.act(tab, { action: 'click', ref: 'e1' }).catch((error: unknown) => {
+      assert.ok(!staleRef(error), 'after a read the reference is judged on its merits');
+    });
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('a tab can be sent nothing but one by-value evaluate', async () => {
+  const { bridge, ext, session } = await live();
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    const tabId = Number(tab.driverTabId.slice(4));
+    const readInTab = bridge.readInTab?.bind(bridge);
+    assert.ok(readInTab, 'this bridge can read in a tab');
+    const sentBefore = cdpCalls(ext, 'Runtime.evaluate').length;
+    for (const [method, params] of [
+      ['Page.navigate', { url: 'https://example.com/' }],
+      ['Runtime.callFunctionOn', { functionDeclaration: '() => 1', returnByValue: true }],
+      ['Runtime.evaluate', { expression: '1' }],
+      ['Runtime.evaluate', { expression: '1', returnByValue: true, includeCommandLineAPI: true }],
+      ['Runtime.evaluate', { expression: '1', returnByValue: true, userGesture: true }],
+    ] as const) {
+      await assert.rejects(
+        readInTab(tabId, method, params),
+        /must return|not a read/,
+        `${method} ${JSON.stringify(params)}`,
+      );
+    }
+    assert.equal(cdpCalls(ext, 'Runtime.evaluate').length, sentBefore, 'nothing was sent');
+    await readInTab(tabId, 'Runtime.evaluate', { expression: '1', returnByValue: true });
+    assert.equal(cdpCalls(ext, 'Runtime.evaluate').length, sentBefore + 1);
   } finally {
     session.detach().catch(() => undefined);
   }

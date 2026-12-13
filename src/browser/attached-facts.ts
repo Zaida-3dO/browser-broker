@@ -17,8 +17,6 @@
 // Every in-page function below is **self-contained**: it is serialised and
 // run in the page, so it may reference nothing from this module, and it
 // returns plain data — the decision stays on this side of the bridge.
-import { randomUUID } from 'node:crypto';
-
 import type { Locator, Page } from 'playwright-core';
 
 import type { ActTarget } from '../attach/gate.ts';
@@ -48,6 +46,8 @@ export interface DebuggerLine {
   send(method: string, params: Record<string, unknown>): Promise<unknown>;
   /** The library's isolated-world contexts in the tab: the top document's, then every other frame's. */
   worlds(): { readonly top: number | undefined; readonly frames: readonly number[] };
+  /** The address the session believes this tab is on. */
+  url(): string;
 }
 
 interface RemoteObject {
@@ -72,12 +72,30 @@ function valueOfAnswer(answer: unknown): unknown {
  */
 async function evaluateOnLine(line: DebuggerLine, expression: string, contextId?: number) {
   const context = contextId ?? line.worlds().top;
+  // With no isolated world to run in, the expression would run in the page's
+  // own world, where a page that has replaced its own functions answers for
+  // itself. That is no read at all: the caller falls back to the page read,
+  // which refuses on such a page.
+  if (context === undefined) throw new Error('the library has made no isolated world in this tab');
   const answer = await line.send('Runtime.evaluate', {
     expression,
     returnByValue: true,
-    ...(context === undefined ? {} : { contextId: context }),
+    contextId: context,
   });
   return valueOfAnswer(answer);
+}
+
+/**
+ * Whether the tab this line reaches is on the address the session believes.
+ * References restart in every tab, so a read that landed on a neighbouring
+ * tab would describe another page's element under the same reference; the
+ * address is the cheap proof it is the same page. A tab that cannot say, or
+ * says something else, is no read.
+ */
+async function confirmTab(line: DebuggerLine): Promise<void> {
+  const here = await evaluateOnLine(line, 'location.href');
+  if (here !== line.url())
+    throw new Error('the debugger reaches a different page than the session');
 }
 
 /** Run one self-contained function on the top document, optionally on a value. */
@@ -86,6 +104,7 @@ export async function evaluateViaDebugger<T>(
   fn: (...args: never[]) => T,
   arg?: unknown,
 ): Promise<T> {
+  await confirmTab(line);
   const call = arg === undefined ? '' : JSON.stringify(arg);
   return (await evaluateOnLine(line, `(${fn.toString()})(${call})`)) as T;
 }
@@ -109,6 +128,7 @@ export async function readElementViaDebugger<T>(
   ref: string,
   fn: (element: unknown) => T,
 ): Promise<{ readonly found: true; readonly value: T } | { readonly found: false }> {
+  await confirmTab(line);
   const { top, frames } = line.worlds();
   const expression = `(() => {
     const ref = ${JSON.stringify(ref)};
@@ -126,14 +146,19 @@ export async function readElementViaDebugger<T>(
     if (found.length > 1) return { found: false, ambiguous: true };
     return { found: true, value: (${fn.toString()})(found[0]) };
   })()`;
+  // Every world is asked, and an element that two of them claim is no answer:
+  // the one the call will act on cannot be told from the other.
+  let only: { value: T } | undefined;
   for (const context of [...(top === undefined ? [] : [top]), ...frames]) {
     const answer = (await evaluateOnLine(line, expression, context)) as
-      | { found: boolean; ambiguous?: boolean; value?: T }
-      | undefined;
+      { found: boolean; ambiguous?: boolean; value?: T } | undefined;
     if (answer?.ambiguous === true) return { found: false };
-    if (answer?.found === true) return { found: true, value: answer.value as T };
+    if (answer?.found === true) {
+      if (only !== undefined) return { found: false };
+      only = { value: answer.value as T };
+    }
   }
-  return { found: false };
+  return only === undefined ? { found: false } : { found: true, value: only.value };
 }
 
 // ── The in-page control read ───────────────────────────────────────────────
@@ -478,6 +503,7 @@ export async function readFocusedControl(
 ): Promise<ActTarget | null> {
   if (line !== undefined) {
     try {
+      await confirmTab(line);
       const raw = (await evaluateOnLine(line, FOCUSED_RAW_EXPRESSION)) as RawControl | null;
       return raw === null ? { tag: 'body' } : focusedFacts(raw);
     } catch {

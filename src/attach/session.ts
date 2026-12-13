@@ -54,9 +54,8 @@ export interface AttachedBridge {
   waitForExtension(timeoutMs?: number): Promise<void>;
   openConnectPage(request: { browserPath: string; profileDirectory?: string }): void;
   /**
-   * Send one evaluation command (`Runtime.evaluate`, `Runtime.callFunctionOn`
-   * or `Runtime.releaseObjectGroup`) to a tab's debugger and return its raw
-   * answer. The way the session reads a page that has replaced its own
+   * Send one `Runtime.evaluate`, returned by value, to a tab's debugger and
+   * return its raw answer. The way the session reads a page that has replaced its own
    * `eval`, which Playwright's evaluate cannot get past. Absent on a bridge
    * that cannot do it; the session then reads through Playwright alone.
    */

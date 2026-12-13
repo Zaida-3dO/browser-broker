@@ -576,6 +576,7 @@ async function debuggerLineFor(page: Page): Promise<DebuggerLine> {
   const mainFrame = frameTree.frame.id;
   return {
     send: (method, params) => cdp.send(method as never, params as never),
+    url: () => page.url(),
     worlds: () => {
       let top: number | undefined;
       const frames: number[] = [];
@@ -644,6 +645,31 @@ test(
 
         // A ref nothing carries reads as "cannot say", never as a clean control.
         assert.deepEqual(await readElementViaDebugger(line, 'e9999', () => 1), { found: false });
+
+        // A line that reaches the wrong page, one with no world to run in and
+        // one whose worlds both claim the ref are each no read: the caller
+        // falls back to the page read, which refuses on this page.
+        const worlds = line.worlds();
+        const wrongTab: DebuggerLine = { ...line, url: () => 'https://elsewhere.example/' };
+        const noWorld: DebuggerLine = { ...line, worlds: () => ({ top: undefined, frames: [] }) };
+        const twice: DebuggerLine = {
+          ...line,
+          worlds: () => ({ top: worlds.top, frames: worlds.top === undefined ? [] : [worlds.top] }),
+        };
+        await assert.rejects(
+          readElementViaDebugger(wrongTab, menu, () => 1),
+          /different page/,
+        );
+        await assert.rejects(
+          readElementViaDebugger(noWorld, menu, () => 1),
+          /no isolated world/,
+        );
+        assert.deepEqual(await readElementViaDebugger(twice, menu, () => 1), { found: false });
+        await assert.rejects(
+          readControlFacts(locatorFor(menu), snapshot, menu, wrongTab),
+          /eval is disabled/,
+        );
+        assert.equal(await scanSecretField(page, noWorld), true, 'no world: fails closed');
 
         // The page scan: without the debugger an unreadable page counts as
         // holding a secret field; with it the page is read as it is.

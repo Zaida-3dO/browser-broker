@@ -889,6 +889,21 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #referenced = new WeakSet<Page>();
 
   /**
+   * Tabs the browser closed the target of and the extension then took back:
+   * until the page is read again, a reference the agent holds describes the
+   * old page's numbering, and means whatever the new page calls it.
+   */
+  readonly #reattached = new Set<number>();
+  readonly #needsRead = new WeakSet<Page>();
+
+  /**
+   * Pages that were paired with a tab by position alone. Two such pairings
+   * can be swapped, and references restart in every tab, so the debugger is
+   * not pointed at them: only a pairing that is a fact gets that read.
+   */
+  readonly #positional = new WeakSet<Page>();
+
+  /**
    * Tab ids this connection has seen in the mirror, including ones since gone.
    *
    * The mirror forgets a tab the moment the extension reports it closed, and
@@ -978,11 +993,14 @@ export class AttachedBrowserSession implements BrowserSession {
         this.#identified.delete(page);
       }
     });
-    // The extension announces a tab again once it has taken it back. The mark
-    // is let go so the tab pairs with the page Playwright makes for it, under
-    // the same handle: the lease's tab is usable again rather than lost.
+    // The extension announces a tab again once the browser closed its target
+    // and it took the tab back (never after his Cancel). The mark is let go so
+    // the tab pairs with the page Playwright makes for it, under the same
+    // handle: the lease's tab is usable again rather than lost, but its old
+    // references are not honoured until the page is read again.
     this.#bridge.on('debuggerReattached', ({ tabId }) => {
       this.#detached.delete(tabId);
+      this.#reattached.add(tabId);
     });
   }
 
@@ -1207,6 +1225,12 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#requireOurs(tab);
 
     const page = this.#page(tab);
+    if (this.#needsRead.has(page) && this.#refsOf(request).length > 0) {
+      throw new AttachedError(
+        'act.ref_resolves',
+        'This tab was taken back after its debugging session ended, so the references you hold describe the page as it was before. Read the page again and use a reference from the snapshot that read returns.',
+      );
+    }
     if (!isViewMovingAction(request)) {
       return await this.#actOnListedSite(tab, page, request, context);
     }
@@ -2349,12 +2373,18 @@ export class AttachedBrowserSession implements BrowserSession {
     const utilityWorlds = this.#bridge.utilityWorlds?.bind(this.#bridge);
     const handle = this.#identified.get(page);
     const tabId = handle === undefined ? undefined : tabIdOf(handle);
-    if (readInTab === undefined || utilityWorlds === undefined || tabId === undefined) {
+    if (
+      readInTab === undefined ||
+      utilityWorlds === undefined ||
+      tabId === undefined ||
+      this.#positional.has(page)
+    ) {
       return undefined;
     }
     return {
       send: (method, params) => readInTab(tabId, method, params),
       worlds: () => utilityWorlds(tabId),
+      url: () => page.url(),
     };
   }
 
@@ -2419,9 +2449,10 @@ export class AttachedBrowserSession implements BrowserSession {
         .filter((handle): handle is string => handle !== undefined),
     );
     // A tab whose debugger Chrome took off is listed — it is still his tab,
-    // still open — but it is never drivable again over this connection, so
-    // pairing skips it and its verbs fail with the detach's reason rather
-    // than quietly driving a page the bridge cannot command.
+    // still open — but it is not drivable over this connection until the
+    // extension takes it back (and never after his Cancel), so pairing skips
+    // it and its verbs fail with the detach's reason rather than quietly
+    // driving a page the bridge cannot command.
     const tabs = this.#bridge
       .tabs()
       .filter(
@@ -2454,7 +2485,10 @@ export class AttachedBrowserSession implements BrowserSession {
     for (let at = 0; at < Math.min(restOfPages.length, restOfTabs.length); at += 1) {
       const tab = restOfTabs[at];
       const page = restOfPages[at];
-      if (tab?.id !== undefined && page !== undefined) this.#bind(tab.id, page);
+      if (tab?.id !== undefined && page !== undefined) {
+        this.#bind(tab.id, page);
+        this.#positional.add(page);
+      }
     }
   }
 
@@ -2481,6 +2515,7 @@ export class AttachedBrowserSession implements BrowserSession {
     const handle = handleFor(tabId);
     this.#pages.set(handle, page);
     this.#identified.set(page, handle);
+    if (this.#reattached.delete(tabId)) this.#needsRead.add(page);
     this.#recordFrom(handle, page);
     return { browser: this.#browser, driverTabId: handle };
   }
@@ -2617,6 +2652,7 @@ export class AttachedBrowserSession implements BrowserSession {
       snapshot = await this.#render(page);
       narrowed = filterSnapshot(snapshot, find);
     }
+    this.#needsRead.delete(page);
     return this.#write(tab, 'snapshot', page.url(), annotateRefless(narrowed));
   }
 

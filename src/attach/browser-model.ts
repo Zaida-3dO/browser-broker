@@ -79,8 +79,19 @@ export class BrowserModel {
   onDebuggerDetached: ((tabId: number, reason: string) => void) | undefined;
   /** Fired when the extension announces a tab again after its debugger was detached. */
   onDebuggerReattached: ((tabId: number) => void) | undefined;
-  // Tabs whose debugger was detached and that have not been announced since.
-  private readonly _detachedTabs = new Set<number>();
+  // Tabs whose debugger was detached by the browser closing the target, and
+  // that have not been announced since: the one detach that is the browser's
+  // own and not his, so the one a re-announce may undo.
+  private readonly _closedTargets = new Set<number>();
+  // Tabs whose debugger was taken off for any other reason (his Cancel, or one
+  // this build has never seen). They stay off: announcing the tab again does
+  // not attach it, because his revocation holds until he gives the tab back.
+  private readonly _revoked = new Set<number>();
+  // The exact names of the isolated worlds the automation library asked each
+  // tab for. A page that outlives a connection keeps that connection's world,
+  // with its own element numbering, so a context is trusted only under a name
+  // this connection asked for.
+  private readonly _worldNames = new Map<number, Set<string>>();
 
   constructor(sendToExtension: (method: string, params: unknown[]) => Promise<unknown>) {
     this._sendToExtension = sendToExtension;
@@ -131,7 +142,9 @@ export class BrowserModel {
     // The extension announces a tab again once it has taken it back (it does
     // so a moment after a `target_closed` detach), so the tab is drivable
     // again from here and whoever marked it detached may let that go.
-    if (this._detachedTabs.delete(tab.id)) this.onDebuggerReattached?.(tab.id);
+    const returned = this._closedTargets.delete(tab.id);
+    if (returned) this.onDebuggerReattached?.(tab.id);
+    if (this._revoked.has(tab.id)) return;
     if (this._autoAttach) {
       void this._attachTab(tab.id).catch(() => {
         // An attach failure leaves the tab listed but undebuggable; Playwright
@@ -142,7 +155,8 @@ export class BrowserModel {
 
   onTabRemoved(tabId: number): void {
     this._knownTabs.delete(tabId);
-    this._detachedTabs.delete(tabId);
+    this._closedTargets.delete(tabId);
+    this._revoked.delete(tabId);
     this.onTabsChanged?.();
     this._detachTab(tabId);
   }
@@ -169,7 +183,8 @@ export class BrowserModel {
   onDebuggerDetach(source: DebuggerSource, reason = 'detached'): void {
     if (source.tabId !== undefined) {
       this._detachTab(source.tabId);
-      this._detachedTabs.add(source.tabId);
+      if (reason === 'target_closed') this._closedTargets.add(source.tabId);
+      else this._revoked.add(source.tabId);
       this.onDebuggerDetached?.(source.tabId, reason);
     }
   }
@@ -263,7 +278,8 @@ export class BrowserModel {
     if (method === 'Runtime.executionContextCreated') {
       const context = params?.context as
         { id?: number; name?: string; auxData?: { frameId?: string } } | undefined;
-      if (context?.id === undefined || !context.name?.startsWith(UTILITY_WORLD_NAME)) return;
+      if (context?.id === undefined || context.name === undefined) return;
+      if (!this._worldNames.get(tabId)?.has(context.name)) return;
       let worlds = this._utilityWorlds.get(tabId);
       if (!worlds) {
         worlds = new Map();
@@ -296,6 +312,17 @@ export class BrowserModel {
       cdpSessionId = sessionId;
     }
     if (!tabSession) throw new Error(`No tab found for sessionId: ${sessionId}`);
+    if (method === 'Page.createIsolatedWorld') {
+      const worldName = (params as { worldName?: unknown } | undefined)?.worldName;
+      if (typeof worldName === 'string' && worldName.startsWith(UTILITY_WORLD_NAME)) {
+        let names = this._worldNames.get(tabSession.tabId);
+        if (!names) {
+          names = new Set();
+          this._worldNames.set(tabSession.tabId, names);
+        }
+        names.add(worldName);
+      }
+    }
     return await this._sendToExtension('chrome.debugger.sendCommand', [
       { tabId: tabSession.tabId, sessionId: cdpSessionId },
       method,
@@ -346,6 +373,7 @@ export class BrowserModel {
     if (!tabSession) return;
     this._tabSessions.delete(tabId);
     this._utilityWorlds.delete(tabId);
+    this._worldNames.delete(tabId);
     this._emit({
       method: 'Target.detachedFromTarget',
       params: {

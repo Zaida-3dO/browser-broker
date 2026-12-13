@@ -103,12 +103,13 @@ const STATE_WRITING_METHODS: ReadonlySet<string> = new Set([
   'Storage.clearDataForOrigin',
 ]);
 
-/** The debugger commands {@link AttachedRelay.readInTab} lets through. */
-const TAB_READ_METHODS: ReadonlySet<string> = new Set([
-  'Runtime.evaluate',
-  'Runtime.callFunctionOn',
-  'Runtime.releaseObjectGroup',
-]);
+/**
+ * The one debugger command {@link AttachedRelay.readInTab} lets through, and
+ * the parameters it must not carry: a page's own console helpers and a user
+ * gesture would let an expression do more than answer.
+ */
+const TAB_READ_METHOD = 'Runtime.evaluate';
+const TAB_READ_FORBIDDEN_PARAMS: readonly string[] = ['includeCommandLineAPI', 'userGesture'];
 
 /**
  * One live attached session's listener: a loopback port that exists only for
@@ -334,16 +335,23 @@ export class AttachedRelay {
   }
 
   /**
-   * One of the few debugger commands the session may send to a tab itself,
-   * rather than through Playwright. A page that replaces its own `eval` makes
-   * every Playwright evaluate throw, and the guards' reads are evaluates; the
-   * debugger compiles what it is given, so these reach the page whatever the
-   * page did to its globals. Only the evaluation commands pass, and nothing
-   * that writes browsing state is among them.
+   * The one debugger command the session may send to a tab itself, rather
+   * than through Playwright. A page that replaces its own `eval` makes every
+   * Playwright evaluate throw, and the guards' reads are evaluates; the
+   * debugger compiles what it is given, so this reaches the page whatever the
+   * page did to its globals. Only `Runtime.evaluate` passes, and only for a
+   * result returned by value, with no console helpers and no user gesture.
+   * It runs the expression it is handed (the session's own scroll goes this
+   * way too), so what it is handed is the session's fixed expressions and never
+   * text from a caller.
    */
   readInTab(tabId: number, method: string, params: unknown): Promise<unknown> {
-    if (!TAB_READ_METHODS.has(method)) {
+    if (method !== TAB_READ_METHOD) {
       return Promise.reject(new Error(`${method} is not a read the session may send to a tab`));
+    }
+    const given = (params ?? {}) as Record<string, unknown>;
+    if (given.returnByValue !== true || TAB_READ_FORBIDDEN_PARAMS.some((key) => given[key])) {
+      return Promise.reject(new Error(`${method} to a tab must return by value and nothing more`));
     }
     return this._handler.model.sendToTab(tabId, method, params);
   }

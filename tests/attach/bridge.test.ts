@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { BrowserModel } from '../../src/attach/browser-model.ts';
 import { connect } from '../../src/attach/session.ts';
 import type { AttachedBridge, DebuggerDetachedDetail } from '../../src/attach/session.ts';
 import { connectWebSocket } from '../../src/attach/ws.ts';
@@ -177,12 +178,62 @@ test('a tab the extension announces again after a detach is reported as drivable
     ext.sendEvent('chrome.debugger.onDetach', [{ tabId: 62 }, 'target_closed']);
     ext.sendEvent('chrome.tabs.onRemoved', [62]);
     ext.sendEvent('chrome.tabs.onCreated', [{ id: 62, url: 'https://example.com/b' }]);
+    // His Cancel (or any reason but the browser closing the target) is not undone
+    // by the tab being announced again, and the tab is not attached again either.
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 64, url: 'https://example.com/d' }]);
+    ext.sendEvent('chrome.debugger.onDetach', [{ tabId: 64 }, 'canceled_by_user']);
+    ext.sendEvent('chrome.tabs.onCreated', [{ id: 64, url: 'https://example.com/d' }]);
     ext.sendEvent('chrome.tabs.onCreated', [{ id: 63, url: 'https://example.com/c' }]);
     await waitUntil(() => bridge.isOurs(63), 'the last announcement');
     assert.deepEqual(back, [61]);
   } finally {
     bridge.close();
   }
+});
+
+test('the isolated world of the library is trusted only under the name it asked for, and goes with the tab', async () => {
+  const emitted: { method?: string; params?: { sessionId?: string } }[] = [];
+  const model = new BrowserModel((method, params) => {
+    const cdpMethod = method === 'chrome.debugger.sendCommand' ? params[1] : undefined;
+    return Promise.resolve(
+      cdpMethod === 'Target.getTargetInfo' ? { targetInfo: { targetId: 'T7', type: 'page' } } : {},
+    );
+  });
+  model.connectOverCDP((message) => emitted.push(message));
+  model.onTabCreated({ id: 7, url: 'https://example.com/' });
+  await model.enableAutoAttach();
+  const sessionId = emitted.find((m) => m.method === 'Target.attachedToTarget')?.params?.sessionId;
+  assert.ok(sessionId, 'the tab was attached');
+
+  const asked = '__playwright_utility_world_page@now';
+  const created = (id: number, name: string, frameId: string): void =>
+    model.onDebuggerEvent({ tabId: 7 }, 'Runtime.executionContextCreated', {
+      context: { id, name, auxData: { frameId } },
+    });
+  // Before the library asks for a world, none is trusted: a page that outlived an
+  // earlier connection still holds that one's, with its own element numbering.
+  created(5, asked, 'T7');
+  assert.deepEqual(model.utilityWorlds(7), { top: undefined, frames: [] });
+
+  await model.sendCommand(sessionId, 'Page.createIsolatedWorld', { worldName: asked });
+  created(5, asked, 'T7');
+  created(6, '__playwright_utility_world_page@earlier-connection', 'T7');
+  created(8, 'the page itself', 'T7');
+  created(9, asked, 'a-child-frame');
+  assert.deepEqual(model.utilityWorlds(7), { top: 5, frames: [9] });
+
+  model.onDebuggerEvent({ tabId: 7 }, 'Runtime.executionContextDestroyed', {
+    executionContextId: 9,
+  });
+  assert.deepEqual(model.utilityWorlds(7), { top: 5, frames: [] });
+  model.onDebuggerEvent({ tabId: 7 }, 'Runtime.executionContextsCleared', {});
+  assert.deepEqual(model.utilityWorlds(7), { top: undefined, frames: [] });
+
+  // A detach forgets the names too: the next world must be asked for again.
+  created(5, asked, 'T7');
+  model.onDebuggerDetach({ tabId: 7 }, 'target_closed');
+  created(5, asked, 'T7');
+  assert.deepEqual(model.utilityWorlds(7), { top: undefined, frames: [] });
 });
 
 test('extension disconnect is an event, and the bridge stays refused while off', async () => {

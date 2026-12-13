@@ -65,6 +65,7 @@ Events (`on`):
 | `extensionDisconnected` | `(reason: string)` | his extension went away (browser closed, extension reloaded, his Cancel). A claim arriving after this must be **refused, not queued**, until a fresh connect succeeds. |
 | `tabsChanged` | `(tabs: readonly OwnedTab[])` | the mirror moved — use it to invalidate any tab list the session is holding. |
 | `debuggerDetached` | `({ tabId, reason })` | Chrome took the debugger off one tab — his **Cancel** on the debugger bar arrives here. It ends the tab's debuggability, not the whole bridge; the session decides whether that ends the lease. |
+| `debuggerReattached` | `({ tabId })` | the extension announced a tab again after the browser closed its debugging target, and took it back. Never sent after his Cancel or any other reason: that tab stays off until he gives it back. |
 
 `OwnedTab` is `{ tabId: number; url?: string; title?: string }`.
 
