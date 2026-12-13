@@ -57,6 +57,10 @@ export function buildConnectUrl(request: {
   url.searchParams.set('protocolVersion', String(request.protocolVersion));
   if (request.tabGroup === false) url.searchParams.set('tabGroup', 'false');
   if (request.background) url.searchParams.set('background', 'true');
+  // The tabs this connection opened close with it. Without this a lease that
+  // ends badly (the process dies, the extension reconnects later) leaves its
+  // blank and half-signed-in tabs behind in his browser for him to close.
+  url.searchParams.set('closeTabsOnDisconnect', 'true');
   if (request.token) url.searchParams.set('token', request.token);
   return url.toString();
 }

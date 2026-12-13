@@ -32,6 +32,7 @@ test('the connect URL carries what the extension needs, and the token only when 
   assert.equal(without.searchParams.get('protocolVersion'), '2');
   assert.equal(without.searchParams.has('token'), false, 'no token, no token in the URL');
   assert.equal(without.searchParams.has('background'), false);
+  assert.equal(without.searchParams.get('closeTabsOnDisconnect'), 'true', 'its tabs close with it');
 
   const withAll = new URL(
     buildConnectUrl({ ...base, token: 't0ken', background: true, tabGroup: false }),

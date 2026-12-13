@@ -678,6 +678,14 @@ const rows: Row[] = [
     message: 'in its text on or inside it',
   },
   {
+    name: 'a refusal says when it is a button that submits on a page with a secret field, not a word',
+    verb: 'click',
+    target: { accessibleName: 'Download attachment', tag: 'button', inputType: 'submit' },
+    pageSecret: true,
+    expect: 'attached.needs_owner',
+    message: 'a button that submits',
+  },
+  {
     name: 'a click named "Cancellation policy" is not a cancel (word, not substring)',
     verb: 'click',
     target: { accessibleName: 'Cancellation policy', role: 'link' },

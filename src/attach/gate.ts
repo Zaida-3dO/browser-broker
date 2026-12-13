@@ -495,11 +495,15 @@ export function decide(input: GateInput): GateDecision {
       // The agent's path: the seam was never engaged. The ask is the
       // answer — the owner does the step via `browser_sign_in`.
       const matched = consequenceOf(control);
+      const cause =
+        matched !== undefined
+          ? ` (the word "${matched.word}" in its ${matched.source})`
+          : input.pageHasSecretField && control?.inputType === 'submit'
+            ? ' (a button that submits, on a page that holds a password or card field or a frame the broker cannot look into)'
+            : '';
       return refusal(
         'attached.needs_owner',
-        `This step is consequential${
-          matched === undefined ? '' : ` (the word "${matched.word}" in its ${matched.source})`
-        }, so the owner does it: call browser_sign_in with what to press.`,
+        `This step is consequential${cause}, so the owner does it: call browser_sign_in with what to press.`,
       );
     }
     if (!grantHolds) {
