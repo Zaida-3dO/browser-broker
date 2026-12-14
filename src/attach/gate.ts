@@ -517,7 +517,11 @@ export function decide(input: GateInput): GateDecision {
           : input.pageHasSecretField && control?.inputType === 'submit'
             ? ' (a button that submits, on a page that holds a password or card field or a frame the broker cannot look into)'
             : '';
-      if (input.approval !== undefined && APPROVABLE_VERBS.includes(verb)) {
+      if (
+        input.approval !== undefined &&
+        APPROVABLE_VERBS.includes(verb) &&
+        !(verb === 'press' && parsedKey !== undefined && isPasteKey(parsedKey))
+      ) {
         if (input.approval === 'approved') return { decision: 'allow' };
         return refusal(
           'attached.needs_approval',
@@ -588,6 +592,35 @@ const MONEY_WORDS: ReadonlySet<string> = new Set([
   'settle',
   'redeem',
   'refund',
+  'subscribe',
+  'upgrade',
+  'renew',
+  'book',
+  'reserve',
+  'place',
+  'approve',
+  'authorise',
+  'authorize',
+  'confirm',
+  'accept',
+  'claim',
+  'commit',
+  'finalise',
+  'finalize',
+]);
+
+/** Words that name destroying something: approved one click at a time, like money. */
+const DESTRUCTIVE_WORDS: ReadonlySet<string> = new Set([
+  'delete',
+  'remove',
+  'trash',
+  'erase',
+  'terminate',
+  'deactivate',
+  'revoke',
+  'cancel',
+  'discard',
+  'empty',
 ]);
 
 /** Words in a page's path that name a page where money moves. */
@@ -610,6 +643,19 @@ const MONEY_PATH_WORDS: ReadonlySet<string> = new Set([
   'basket',
   'cart',
   'billing',
+  'order',
+  'orders',
+  'subscription',
+  'subscribe',
+  'donate',
+  'upgrade',
+  'renew',
+  'booking',
+  'book',
+  'reserve',
+  'wallet',
+  'payments',
+  'pay',
 ]);
 
 /** What an approval request tells its owner about a step, in plain words. */
@@ -618,17 +664,23 @@ export interface ConsequenceSummary {
   readonly cause: string;
   /** Whether the step, or the page it is on, may move money. */
   readonly moneyMoving: boolean;
+  /** Whether an approval is for this one click only: money, or something destroyed. */
+  readonly oneClick: boolean;
 }
 
 /**
  * Why a step is consequential and whether money may move with it. The page
- * path (no query, no fragment) is read as well as the control: a plain
- * "Continue" on a transfer page moves money as much as a button called
- * "Transfer". Nothing here echoes a field value.
+ * path (no query, no fragment) and the host's labels are read as well as the
+ * control: a plain "Continue" on a transfer page moves money as much as a
+ * button called "Transfer". A page that holds a password or card field, or a
+ * frame the broker cannot look into, is treated as one where money may move:
+ * the broker cannot tell those apart, and a wrong "no" is the costly answer.
+ * Nothing here echoes a field value.
  */
 export function summariseConsequence(
   input: Pick<GateInput, 'verb' | 'target' | 'focusedControl' | 'pageHasSecretField'>,
   pagePath: string,
+  pageHost = '',
 ): ConsequenceSummary {
   const control = input.target ?? input.focusedControl ?? undefined;
   const matched = consequenceOf(control);
@@ -641,7 +693,12 @@ export function summariseConsequence(
     : [];
   const topUp = words.includes('top') && words.includes('up');
   const moneyByControl = topUp || words.some((word) => MONEY_WORDS.has(word));
-  const moneyByPage = tokens(pagePath).some((word) => MONEY_PATH_WORDS.has(word));
+  const moneyByPage = [...tokens(pagePath), ...tokens(pageHost)].some((word) =>
+    MONEY_PATH_WORDS.has(word),
+  );
+  const destructive =
+    words.some((word) => DESTRUCTIVE_WORDS.has(word)) ||
+    (words.includes('close') && words.includes('account'));
   let cause = 'a step the broker treats as consequential';
   if (matched !== undefined) {
     cause = `the word "${matched.word}" in its ${matched.source}`;
@@ -651,7 +708,12 @@ export function summariseConsequence(
   } else if (input.verb === 'press') {
     cause = 'a key that can submit a form or act on the page';
   }
-  return { cause, moneyMoving: moneyByControl || moneyByPage };
+  // A submit or an Enter over a page holding a card or password field is the
+  // shape of a payment form whatever the button is called.
+  const submitsOverSecret =
+    input.pageHasSecretField && (control?.inputType === 'submit' || input.verb === 'press');
+  const moneyMoving = moneyByControl || moneyByPage || submitsOverSecret;
+  return { cause, moneyMoving, oneClick: moneyMoving || destructive };
 }
 
 /** The verbs that put characters into a control. */
@@ -1281,6 +1343,16 @@ export function parseKey(value: string): ParsedKey | undefined {
  * `e` archives). Space presses a focused button. Movement keys never reach
  * here (they cross the fence earlier); Tab moves focus and changes nothing.
  */
+/**
+ * A key that pastes the clipboard into the page. What it would put there is
+ * a value the owner is never shown, so no approval covers it.
+ */
+function isPasteKey(parsed: ParsedKey): boolean {
+  const pasteChord = parsed.modifiers.some((m) => ['Control', 'Meta', 'ControlOrMeta'].includes(m));
+  if (pasteChord && parsed.base.toLowerCase() === 'v') return true;
+  return parsed.modifiers.includes('Shift') && parsed.base === 'Insert';
+}
+
 function isConsequentialKey(parsed: ParsedKey, control: ActTarget | undefined): boolean {
   if (parsed.modifiers.some((m) => CHORD_MODIFIERS.includes(m))) return true;
   if (parsed.base === 'Enter' || parsed.base === 'NumpadEnter') return true;

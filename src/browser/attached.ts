@@ -1527,19 +1527,23 @@ export class AttachedBrowserSession implements BrowserSession {
       context !== undefined && APPROVABLE_VERBS.includes(request.action) && refs.length <= 1;
     const pagePath = pathOf(page.url());
     const step: StepIdentity = {
+      lease: context?.leaseKey ?? '',
       host,
       path: pagePath,
+      address: page.url(),
       verb: request.action,
       ref: refs[0] ?? '',
       name: boundTarget?.accessibleName ?? '',
       ...(request.action === 'press' ? { value: request.value } : {}),
     };
     let approval: 'available' | 'approved' | undefined;
+    // The id an approval is spent against once the gate lets the step through.
+    let approvalToSpend: string | undefined;
     if (approvable) {
       approval = 'available';
       const key = stepKey(step);
       if (answer?.kind === 'approval') {
-        const verdict = this.#approvals.approve(answer.id, key);
+        const verdict = this.#approvals.check(answer.id, key);
         if (verdict !== 'approved') {
           const rule =
             verdict === 'expired' ? 'attached.approval_expired' : 'attached.grant_invalid';
@@ -1547,6 +1551,7 @@ export class AttachedBrowserSession implements BrowserSession {
           throw new AttachedError(rule, mismatchText(verdict));
         }
         approval = 'approved';
+        approvalToSpend = answer.id;
       } else if (this.#approvals.remembered(key)) {
         approval = 'approved';
       }
@@ -1574,12 +1579,19 @@ export class AttachedBrowserSession implements BrowserSession {
             pageHasSecretField,
           },
           pagePath,
+          host,
         );
-        const asked = this.#approvals.ask(stepKey(step), summary.moneyMoving);
+        const asked = this.#approvals.ask(stepKey(step), summary.oneClick);
         this.#logAction(tab, request, context, host, facts, decision.decision);
         throw new AttachedError(
           decision.decision,
-          askText({ id: asked.id, step, cause: summary.cause, moneyMoving: asked.moneyMoving }),
+          askText({
+            id: asked.id,
+            step,
+            cause: summary.cause,
+            moneyMoving: summary.moneyMoving,
+            oneClick: asked.oneClick,
+          }),
         );
       }
       this.#logAction(tab, request, context, host, facts, decision.decision);
@@ -1633,6 +1645,10 @@ export class AttachedBrowserSession implements BrowserSession {
       const decision = decideOne(facts);
       if (decision.decision !== 'allow') refuse(decision, facts);
     }
+
+    // The gate let the step through: an approval it was given on is used now,
+    // and not before, so a refusal further up never costs the owner's yes.
+    if (approvalToSpend !== undefined) this.#approvals.spend(approvalToSpend);
 
     // ── Allowed: the browser work, mirroring `real.ts` verb for verb ──────
     await this.#performActing(tab, page, request);

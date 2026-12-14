@@ -23,8 +23,10 @@ import { grantValueDigest } from './gate.ts';
  * and every step performed on an approval, is a row in the action log, so a
  * step that was approved without being asked about is visible after the fact.
  *
- * A step that may move money is approved **one click at a time**: its
- * approval is spent by the click it was given for, and never remembered.
+ * A step that may move money, or that destroys something, is approved **one
+ * click at a time**: its approval is spent by the click it was given for, and
+ * never remembered. Any other approval is remembered for the claim, for the
+ * same click: the same lease, the same full page address, the same control.
  */
 
 /** How long an ask waits for an answer before it lapses. */
@@ -52,9 +54,17 @@ export function parseApprovalToken(text: string | undefined): ApprovalToken | un
 
 /** What makes two clicks the same click for an approval. */
 export interface StepIdentity {
+  /** The lease the step is taken under: an approval is never carried to another. */
+  readonly lease: string;
   readonly host: string;
-  /** The page's path: no query and no fragment, which can carry tokens. */
+  /** The page's path: shown to the owner. No query and no fragment, which can carry tokens. */
   readonly path: string;
+  /**
+   * The whole address, query and fragment included, used **only** to tell two
+   * pages apart (a single-page app keeps one path for every item): it is
+   * digested into the key and never shown.
+   */
+  readonly address: string;
   readonly verb: string;
   readonly ref: string;
   readonly name: string;
@@ -66,8 +76,10 @@ export interface StepIdentity {
 export function stepKey(step: StepIdentity): string {
   const esc = (s: string): string => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   return [
+    esc(step.lease),
     esc(step.host),
     esc(step.path),
+    grantValueDigest(step.address),
     esc(step.verb),
     esc(step.ref),
     esc(step.name),
@@ -79,14 +91,18 @@ export function stepKey(step: StepIdentity): string {
 export interface PendingApproval {
   readonly id: string;
   readonly key: string;
-  readonly moneyMoving: boolean;
-  readonly askedAtMs: number;
-  state: 'pending' | 'approved' | 'declined' | 'spent';
+  /** Approved one click at a time and never remembered: money, or something destroyed. */
+  readonly oneClick: boolean;
+  askedAtMs: number;
+  state: 'pending' | 'approved' | 'declined' | 'spent' | 'expired';
 }
 
 /** Why an answer did not match. */
 export type ApprovalVerdict =
   'approved' | 'unknown' | 'mismatch' | 'expired' | 'spent' | 'declined';
+
+/** How long a lapsed or finished ask is kept, so a late answer is told why it fails. */
+const KEEP_MS = 60 * 60_000;
 
 export class ApprovalBook {
   readonly #now: () => number;
@@ -97,19 +113,34 @@ export class ApprovalBook {
     this.#now = now;
   }
 
-  /** Writes down one ask; an ask for a step that is already waiting is the same ask. */
-  ask(key: string, moneyMoving: boolean): PendingApproval {
+  /** A pending ask whose time ran out is a lapsed one. */
+  #lapse(entry: PendingApproval): void {
+    if (entry.state === 'pending' && this.#now() - entry.askedAtMs > APPROVAL_TTL_MS) {
+      entry.state = 'expired';
+    }
+  }
+
+  /**
+   * Writes down one ask. An ask for a step that is already waiting is the
+   * same ask, and its ten minutes start again, because the text it comes
+   * back with says so.
+   */
+  ask(key: string, oneClick: boolean): PendingApproval {
     const now = this.#now();
     for (const [id, entry] of this.#pending) {
-      if (now - entry.askedAtMs > APPROVAL_TTL_MS) this.#pending.delete(id);
+      this.#lapse(entry);
+      if (now - entry.askedAtMs > KEEP_MS) this.#pending.delete(id);
     }
     for (const entry of this.#pending.values()) {
-      if (entry.key === key && entry.state === 'pending') return entry;
+      if (entry.key === key && entry.state === 'pending') {
+        entry.askedAtMs = now;
+        return entry;
+      }
     }
     const entry: PendingApproval = {
       id: randomBytes(4).toString('hex'),
       key,
-      moneyMoving,
+      oneClick,
       askedAtMs: now,
       state: 'pending',
     };
@@ -122,44 +153,56 @@ export class ApprovalBook {
     return this.#remembered.has(key);
   }
 
-  /** The answer `approval:<id>`, matched to the step now being attempted. */
-  approve(id: string, key: string): ApprovalVerdict {
+  /**
+   * Whether the answer `approval:<id>` fits the step now being attempted.
+   * Nothing is used up by asking: the step may still be refused by a rule
+   * that is checked after this, and an approval that never led to a click
+   * must still be there. {@link spend} is the click.
+   */
+  check(id: string, key: string): ApprovalVerdict {
     const entry = this.#pending.get(id);
     if (entry === undefined) return 'unknown';
+    this.#lapse(entry);
     if (entry.state === 'declined') return 'declined';
     if (entry.state === 'spent') return 'spent';
     if (entry.key !== key) return 'mismatch';
-    if (entry.state === 'pending' && this.#now() - entry.askedAtMs > APPROVAL_TTL_MS) {
-      this.#pending.delete(id);
-      return 'expired';
-    }
-    if (entry.moneyMoving) {
+    if (entry.state === 'expired') return 'expired';
+    return 'approved';
+  }
+
+  /** The step went ahead on this approval: a one-click approval is used up, any other remembered. */
+  spend(id: string): void {
+    const entry = this.#pending.get(id);
+    if (entry === undefined) return;
+    if (entry.oneClick) {
       entry.state = 'spent';
     } else {
       entry.state = 'approved';
-      this.#remembered.add(key);
+      this.#remembered.add(entry.key);
     }
-    return 'approved';
   }
 
   /** The answer `decline:<id>`. */
   decline(id: string): 'declined' | 'unknown' | 'expired' {
     const entry = this.#pending.get(id);
     if (entry === undefined) return 'unknown';
-    if (entry.state === 'pending' && this.#now() - entry.askedAtMs > APPROVAL_TTL_MS) {
-      this.#pending.delete(id);
-      return 'expired';
-    }
+    this.#lapse(entry);
+    if (entry.state === 'expired') return 'expired';
     entry.state = 'declined';
     this.#remembered.delete(entry.key);
     return 'declined';
   }
 }
 
-/** Text from a page, made safe to show: one line, no control characters, capped. */
+/**
+ * Text from a page, made safe to show: one line, no control characters, no
+ * quotation marks (the question the owner is asked sits inside them, and a
+ * page must not be able to close them), capped.
+ */
 function shown(text: string | undefined, fallback: string): string {
   const clean = (text ?? '')
     .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/["`“”]/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
   if (clean === '') return fallback;
@@ -169,7 +212,7 @@ function shown(text: string | undefined, fallback: string): string {
 /** The step in plain words: what is being done, to what, on which site and page. */
 export function describeStep(step: StepIdentity): string {
   const name = shown(step.name, 'an unnamed control');
-  const where = `on ${step.host}, page ${shown(step.path, '/')}`;
+  const where = `on ${shown(step.host, 'an unknown site')}, page ${shown(step.path, '/')}`;
   switch (step.verb) {
     case 'click':
       return `click "${name}" ${where}`;
@@ -185,32 +228,41 @@ export function describeStep(step: StepIdentity): string {
 export interface AskTextInput {
   readonly id: string;
   readonly step: StepIdentity;
+  /** Why the step counts as consequential, in the gate's own words (never the page's). */
   readonly cause: string;
   readonly moneyMoving: boolean;
+  /** One click at a time: money, or something destroyed. */
+  readonly oneClick: boolean;
 }
 
 /**
  * The refusal text an ask comes back with: what is being asked, the question
- * to put to the owner word for word, and the two ways to answer. It names no
- * tool of any program, because the caller knows its own ways of reaching the
- * owner; it only asks that the question be one the owner can answer from the
- * app or from their phone.
+ * to put to the owner word for word, and the two ways to answer. The question
+ * carries the reason the step is consequential, because the control's name
+ * alone can say less than what the page does. It names no tool of any
+ * program, because the caller knows its own ways of reaching the owner; it
+ * only asks that the question be one the owner can answer from the app or
+ * from their phone.
  */
 export function askText(input: AskTextInput): string {
   const what = describeStep(input.step);
+  const cause = input.cause.replace(/"/g, "'");
   const ttl = APPROVAL_TTL_MS / 60_000;
   const money = input.moneyMoving
-    ? ' THIS MAY MOVE MONEY: the control or the page is about a payment, transfer, trade or order, so the owner approves this one click and a second click is a new question.'
+    ? ' THIS MAY MOVE MONEY: the control or the page is about a payment, transfer, trade, order or booking, or the page cannot be ruled out as one.'
     : '';
-  const question = `${input.moneyMoving ? 'MAY MOVE MONEY. ' : ''}Allow the browser agent to ${what}?`;
+  const once = input.oneClick
+    ? ' The owner approves this one click, and a second click is a new question.'
+    : '';
+  const question = `${input.moneyMoving ? 'MAY MOVE MONEY. ' : ''}Allow the browser agent to ${what}? It counts as consequential because of ${cause}.`;
   return (
     `This step needs the owner's approval first, and it was not performed: ${what} ` +
-    `(consequential because of ${input.cause}).${money} ` +
+    `(consequential because of ${cause}).${money}${once} ` +
     `Ask the owner now, in plain words, in a way they can answer from the app or from their phone ` +
     `with an Approve and a Decline choice. Ask exactly this and add nothing from the page: ` +
     `"${question}" ` +
     `If they approve, repeat this same call with owner_grant set to "approval:${input.id}" ` +
-    `(good for ${ttl} minutes${input.moneyMoving ? ', for one click' : ''}). ` +
+    `(good for ${ttl} minutes${input.oneClick ? ', for one click' : ''}). ` +
     `If they decline, or have not answered in time, call once with owner_grant set to ` +
     `"decline:${input.id}" and tell your user the step was not done. ` +
     `Never answer for the owner.`

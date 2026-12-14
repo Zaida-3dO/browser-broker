@@ -1934,3 +1934,74 @@ test('approval seam: what an ask tells the owner — the cause, and whether mone
   assert.match(submit.cause, /submits.*password or card field/);
   assert.match(sum(TEXT_BOX, '/', 'press').cause, /key/);
 });
+
+test('approval seam: money is read from the page and the host as well, a submit over a secret page is money, destroying is one click, and a paste is never approved', () => {
+  const sum = (
+    target: ActTarget,
+    path: string,
+    host = 'example.com',
+    pageHasSecretField = false,
+    verb: PageAction = 'click',
+  ) => summariseConsequence({ verb, target, pageHasSecretField }, path, host);
+  const plainButton: ActTarget = { accessibleName: 'Continue', tag: 'button' };
+
+  // The page's own words: a path, or a label of the host.
+  assert.equal(sum(plainButton, '/orders/new').moneyMoving, true);
+  assert.equal(sum(plainButton, '/', 'pay.example.com').moneyMoving, true);
+  assert.equal(sum(plainButton, '/', 'checkout.example.com').moneyMoving, true);
+  assert.equal(sum(plainButton, '/mail/u/1').moneyMoving, false);
+
+  // Payment-like words beyond the first list.
+  for (const word of [
+    'Subscribe',
+    'Upgrade',
+    'Renew',
+    'Book',
+    'Reserve',
+    'Confirm',
+    'Accept',
+    'Approve',
+  ]) {
+    const money = sum({ accessibleName: word, tag: 'button' }, '/').moneyMoving;
+    assert.equal(money, true, word);
+  }
+
+  // A submit, or an Enter, over a page holding a card field is a payment form whatever it is called.
+  const submit: ActTarget = { accessibleName: 'Next', tag: 'input', inputType: 'submit' };
+  assert.equal(sum(submit, '/account/plan', 'example.com', true).moneyMoving, true);
+  assert.equal(sum(TEXT_BOX, '/account/plan', 'example.com', true, 'press').moneyMoving, true);
+  assert.equal(sum(submit, '/account/plan', 'example.com', false).moneyMoving, false);
+  // ...while an ordinary word on such a page is not made money by the page alone.
+  assert.equal(
+    sum({ accessibleName: 'Delete draft', tag: 'button' }, '/m', 'example.com', true).moneyMoving,
+    false,
+  );
+
+  // Destroying something is approved one click at a time even where no money moves.
+  for (const name of ['Delete draft', 'Remove', 'Cancel booking', 'Empty trash', 'Revoke access']) {
+    const summary = sum({ accessibleName: name, tag: 'button' }, '/m');
+    assert.equal(summary.oneClick, true, name);
+  }
+  assert.equal(sum({ accessibleName: 'Close account', tag: 'button' }, '/').oneClick, true);
+  assert.equal(sum({ accessibleName: 'Archive', tag: 'button' }, '/m').oneClick, false);
+  assert.equal(sum(PAY, '/').oneClick, true);
+
+  // A paste puts what the owner is never shown on the page, so no approval covers it.
+  const press = (value: string, approval: 'available' | 'approved') =>
+    decide({
+      siteHost: 'example.com',
+      verb: 'press',
+      value,
+      target: TEXT_BOX,
+      pageHasSecretField: false,
+      actSites: SITES,
+      approval,
+    }).decision;
+  for (const value of ['Control+v', 'Control+V', 'Meta+v', 'ControlOrMeta+v']) {
+    for (const approval of ['available', 'approved'] as const) {
+      assert.equal(press(value, approval), 'attached.needs_owner', `${value} ${approval}`);
+    }
+  }
+  assert.equal(press('Enter', 'available'), 'attached.needs_approval');
+  assert.equal(press('Control+Enter', 'available'), 'attached.needs_approval');
+});

@@ -3119,14 +3119,19 @@ refused. And there was no way to say yes.
    owner, and gives an id. It carries nothing typed on the page.
 3. The caller asks the owner by whatever means reaches them and repeats the call with
    `owner_grant` set to `approval:<id>`; a no, or no answer, is `decline:<id>`. The session matches
-   the id to the exact step (site, path, verb, control, ref, key) and its freshness (ten
-   minutes), performs the step, and remembers it for the rest of the claim so the same click is
-   not asked twice. A declined ask, a lapsed one, an id issued for another step and a spent one are
+   the id to the exact step (lease, site, the whole page address, verb, control, ref, key)
+   and its freshness (ten minutes), performs the step, and only then uses the approval up; a
+   step that is refused further on costs the owner nothing. An approved step is remembered for
+   the rest of the claim, for that same click on that same page, so it is not asked twice. A declined ask, a lapsed one, an id issued for another step and a spent one are
    each refused by name (`attached.approval_declined`, `attached.approval_expired`,
    `attached.grant_invalid`).
-4. A step that may move money (a payment, transfer, trade or order word on the control, or a page
-   path that names one) is asked in capital letters and approved **one click at a time**: the
-   approval is spent by the click, never remembered, and the next click is a new question.
+4. A step that may move money (a payment, transfer, trade, order or booking word on the control,
+   a page path or host label that names one, or a submit or Enter over a page holding a password or
+   card field or a frame the broker cannot look into) is asked in capital letters, and so is one
+   that destroys something (delete, remove, cancel and their kind). Both are approved **one click
+   at a time**: the approval is spent by the click, never remembered, and the next click is a new
+   question. A key chord that pastes is never approvable, because what it would paste is a value
+   the owner is not shown.
 5. Not approvable, so still the owner's: any verb that carries a value (type, fill, select,
    fill_form, drag), every password, one-time-code and card field, a frame the broker cannot look
    into, a site off the act list, and the repeat guard. An operator's signed grant is unchanged.
