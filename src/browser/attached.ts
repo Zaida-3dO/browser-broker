@@ -60,6 +60,15 @@ import {
 
 import { slugFromUrl, stampFromInstant } from '../artifacts/names.ts';
 import {
+  ApprovalBook,
+  askText,
+  mismatchText,
+  parseApprovalToken,
+  stepKey,
+  type StepIdentity,
+} from '../attach/approvals.ts';
+import {
+  APPROVABLE_VERBS,
   NAVIGATION_KEYS,
   createGrantRegistry,
   decide,
@@ -69,6 +78,7 @@ import {
   grantValueDigest,
   isConsequentialText,
   modifierTokensOf,
+  summariseConsequence,
   verifyOwnerGrant,
   type ActTarget,
   type GateDecision,
@@ -124,6 +134,15 @@ import {
 import { readPngDimensions, renderNetworkLog, type NetworkEntry } from './render.ts';
 
 export { SECRET_FIELD_SELECTOR, hostOf };
+
+/** The path of a page address: no query and no fragment, which can carry tokens. */
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return '';
+  }
+}
 
 /**
  * How long the open path waits for the extension when a token is configured.
@@ -819,6 +838,12 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   readonly #grants: OwnerGrantRegistry = createGrantRegistry();
   /**
+   * The owner's answers to consequential steps asked about in **this
+   * session's life**: what was asked, what was approved and what was
+   * declined. Like the spent grants, it ends where the lease does.
+   */
+  readonly #approvals = new ApprovalBook();
+  /**
    * The last acting call per tab+verb+refs (+ the pressed key, for
    * `press`): when it landed and the navigation generation that was
    * current then. Feeds the gate's `repeatAfterNavigation` — see
@@ -1423,6 +1448,20 @@ export class AttachedBrowserSession implements BrowserSession {
       throw new AttachedError(fence.decision, fence.message);
     }
 
+    // The owner said no to an ask: recorded, and nothing is attempted.
+    const answer = parseApprovalToken(context?.ownerGrant);
+    if (answer?.kind === 'decline') {
+      const result = this.#approvals.decline(answer.id);
+      const rule =
+        result === 'declined'
+          ? 'attached.approval_declined'
+          : result === 'expired'
+            ? 'attached.approval_expired'
+            : 'attached.grant_invalid';
+      this.#logAction(tab, request, context, host, undefined, rule);
+      throw new AttachedError(rule, mismatchText(result));
+    }
+
     // ── What this call reaches ────────────────────────────────────────────
     const refs = this.#refsOf(request);
     const named = new Map<string, ActTarget>();
@@ -1480,6 +1519,73 @@ export class AttachedBrowserSession implements BrowserSession {
     const boundTarget = refs[0] !== undefined ? named.get(refs[0]) : (focusedControl ?? undefined);
     const grant = this.#grantState(context, refs, boundTarget, host, request);
 
+    // The approval seam: on a click, a tick or a key the owner can be asked
+    // about the step. An approval answers one exact step (this host, page,
+    // verb, control and key) and is matched here, before the gate runs, so
+    // the gate only ever sees "asked" or "approved" and never the id.
+    const approvable =
+      context !== undefined && APPROVABLE_VERBS.includes(request.action) && refs.length <= 1;
+    const pagePath = pathOf(page.url());
+    const step: StepIdentity = {
+      host,
+      path: pagePath,
+      verb: request.action,
+      ref: refs[0] ?? '',
+      name: boundTarget?.accessibleName ?? '',
+      ...(request.action === 'press' ? { value: request.value } : {}),
+    };
+    let approval: 'available' | 'approved' | undefined;
+    if (approvable) {
+      approval = 'available';
+      const key = stepKey(step);
+      if (answer?.kind === 'approval') {
+        const verdict = this.#approvals.approve(answer.id, key);
+        if (verdict !== 'approved') {
+          const rule =
+            verdict === 'expired' ? 'attached.approval_expired' : 'attached.grant_invalid';
+          this.#logAction(tab, request, context, host, boundTarget, rule);
+          throw new AttachedError(rule, mismatchText(verdict));
+        }
+        approval = 'approved';
+      } else if (this.#approvals.remembered(key)) {
+        approval = 'approved';
+      }
+    } else if (answer?.kind === 'approval') {
+      // An approval token on a step that cannot be approved is not a grant.
+      this.#logAction(tab, request, context, host, boundTarget, 'attached.grant_invalid');
+      throw new AttachedError(
+        'attached.grant_invalid',
+        'This step cannot be approved through an ask: it carries a value, or names more than one control, and stays with the owner.',
+      );
+    }
+
+    // A refusal from the gate, turned into what the caller is told. An ask
+    // is written down here, where the page's facts are known.
+    const refuse = (
+      decision: Exclude<GateDecision, { decision: 'allow' }>,
+      facts: ActTarget | undefined,
+    ): never => {
+      if (decision.decision === 'attached.needs_approval') {
+        const summary = summariseConsequence(
+          {
+            verb: request.action,
+            ...(facts === undefined ? {} : { target: facts }),
+            ...(focusedControl === undefined ? {} : { focusedControl }),
+            pageHasSecretField,
+          },
+          pagePath,
+        );
+        const asked = this.#approvals.ask(stepKey(step), summary.moneyMoving);
+        this.#logAction(tab, request, context, host, facts, decision.decision);
+        throw new AttachedError(
+          decision.decision,
+          askText({ id: asked.id, step, cause: summary.cause, moneyMoving: asked.moneyMoving }),
+        );
+      }
+      this.#logAction(tab, request, context, host, facts, decision.decision);
+      throw new AttachedError(decision.decision, decision.message);
+    };
+
     const decideOne = (target: ActTarget | undefined): GateDecision =>
       decide({
         siteHost: host,
@@ -1489,6 +1595,7 @@ export class AttachedBrowserSession implements BrowserSession {
         ...(focusedControl === undefined ? {} : { focusedControl }),
         pageHasSecretField,
         ...(grant === undefined ? {} : { grant }),
+        ...(approval === undefined ? {} : { approval }),
         repeatAfterNavigation,
         actSites: this.#actSites(),
       });
@@ -1499,10 +1606,7 @@ export class AttachedBrowserSession implements BrowserSession {
       // page submits by accident.
       for (const field of request.fields) {
         const decision = decideOne(named.get(field.ref));
-        if (decision.decision !== 'allow') {
-          this.#logAction(tab, request, context, host, named.get(field.ref), decision.decision);
-          throw new AttachedError(decision.decision, decision.message);
-        }
+        if (decision.decision !== 'allow') refuse(decision, named.get(field.ref));
       }
     } else if (request.action === 'drag') {
       // **Both endpoints are decided.** A drag moves a value *into*
@@ -1517,10 +1621,7 @@ export class AttachedBrowserSession implements BrowserSession {
       for (const ref of refs) {
         const facts = named.get(ref);
         const decision = decideOne(facts);
-        if (decision.decision !== 'allow') {
-          this.#logAction(tab, request, context, host, facts, decision.decision);
-          throw new AttachedError(decision.decision, decision.message);
-        }
+        if (decision.decision !== 'allow') refuse(decision, facts);
       }
     } else {
       // A `press` naming no ref passes **no** target, so the gate falls back
@@ -1530,10 +1631,7 @@ export class AttachedBrowserSession implements BrowserSession {
       // for the view-moving branch above.
       const facts = refs[0] === undefined ? undefined : named.get(refs[0]);
       const decision = decideOne(facts);
-      if (decision.decision !== 'allow') {
-        this.#logAction(tab, request, context, host, facts, decision.decision);
-        throw new AttachedError(decision.decision, decision.message);
-      }
+      if (decision.decision !== 'allow') refuse(decision, facts);
     }
 
     // ── Allowed: the browser work, mirroring `real.ts` verb for verb ──────
@@ -1622,6 +1720,8 @@ export class AttachedBrowserSession implements BrowserSession {
   ): GrantState | undefined {
     if (context?.ownerGrant === undefined) return undefined;
     if (refs.length > 1) return undefined;
+    // An answer to an ask is not a signed grant and is read before the gate.
+    if (parseApprovalToken(context.ownerGrant) !== undefined) return undefined;
     return this.#verifyGrant(context.ownerGrant, (issuedAtSeconds) => ({
       leaseKey: context.leaseKey,
       ref: refs[0] ?? '',

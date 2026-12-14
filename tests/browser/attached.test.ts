@@ -1026,7 +1026,7 @@ test('the field guard: a password ref refuses fill, and the text never reaches t
   }
 });
 
-test('a consequential step without a grant comes back needs_owner, pointing at browser_sign_in, with no key crossing', async () => {
+test('a consequential step by a caller is asked about, naming what is pressed and where, with no key crossing', async () => {
   const { bridge, ext, session } = await live({
     attachedActSites: ['example.com'],
     focusedControlProbe: () => Promise.resolve({ tag: 'button', accessibleName: 'Pay' }),
@@ -1039,10 +1039,20 @@ test('a consequential step without a grant comes back needs_owner, pointing at b
       session.act(tab, { action: 'press', value: 'Enter' }, undefined, CALLER),
       (error: unknown) =>
         error instanceof AttachedError &&
+        error.rule === 'attached.needs_approval' &&
+        error.message.includes('press the key Enter') &&
+        error.message.includes('example.com') &&
+        error.message.includes('"approval:'),
+    );
+    assert.equal(cdpCalls(ext, 'Input.dispatchKeyEvent').length, before);
+    // Without a caller the seam is not engaged, and the old answer stands.
+    await assert.rejects(
+      session.act(tab, { action: 'press', value: 'Enter' }),
+      (error: unknown) =>
+        error instanceof AttachedError &&
         error.rule === 'attached.needs_owner' &&
         error.message.includes('browser_sign_in'),
     );
-    assert.equal(cdpCalls(ext, 'Input.dispatchKeyEvent').length, before);
   } finally {
     session.detach().catch(() => undefined);
   }
@@ -1537,7 +1547,7 @@ test('every acting decision the session makes lands one audit row, and no row ca
       .catch(() => undefined);
     assert.deepEqual(
       rows.map((row) => row.outcome),
-      ['attached.needs_owner', 'acted', 'attached.grant_invalid'],
+      ['attached.needs_approval', 'acted', 'attached.grant_invalid'],
     );
     assert.ok(rows.every((row) => row.host === 'example.com'));
     assert.ok(rows.every((row) => row.claimId === CALLER.claimId));
@@ -1583,7 +1593,7 @@ test('B1: a ref-less press into a focused password field is refused, and not one
   }
 });
 
-test('B2: Enter, a chord and a site shortcut each ask the owner, and no key crosses', async () => {
+test('B2: Enter, a chord and a site shortcut each ask for approval, and no key crosses', async () => {
   for (const { focus, key } of [
     { focus: TEXT_BOX_FOCUS, key: 'Enter' },
     { focus: TEXT_BOX_FOCUS, key: 'NumpadEnter' },
@@ -1606,9 +1616,9 @@ test('B2: Enter, a chord and a site shortcut each ask the owner, and no key cros
         session.act(tab, { action: 'press', value: key }, undefined, CALLER),
         (error: unknown) =>
           error instanceof AttachedError &&
-          error.rule === 'attached.needs_owner' &&
-          error.message.includes('browser_sign_in'),
-        `${key} with ${focus.tag} focused is the owner's`,
+          error.rule === 'attached.needs_approval' &&
+          error.message.includes(`press the key ${key}`),
+        `${key} with ${focus.tag} focused is asked about`,
       );
       assert.equal(inputCountOf(ext), before, `${key} never crossed`);
     } finally {
@@ -2978,6 +2988,181 @@ test('an evaluate on a handle the mirror disowns is refused as foreign, and noth
     );
     assert.deepEqual(ran, []);
     assert.deepEqual(rows, []);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+// ── Asking the owner: an answer matches the one step it was asked for ───────
+
+/** The id an ask's refusal carries for the caller to answer with. */
+function askedId(error: unknown): string {
+  assert.ok(error instanceof AttachedError, 'an AttachedError');
+  const match = /"approval:([0-9a-f]+)"/.exec(error.message);
+  assert.ok(match?.[1] !== undefined, `the ask carries an id: ${error.message}`);
+  return match[1];
+}
+
+test('an ask is answered for its exact step: yes performs it, no does not, money is one click at a time', async () => {
+  const rows: string[] = [];
+  let focus: { tag: string; accessibleName: string; editable?: boolean; inputType?: string } =
+    TEXT_BOX_FOCUS;
+  const { bridge, ext, session } = await live({
+    attachedActSites: ['example.com'],
+    focusedControlProbe: () => Promise.resolve(focus),
+    elementFactsProbe: () => Promise.resolve({ ...focus }),
+    pageSecretProbe: () => Promise.resolve(false),
+    actionLog: (entry) => {
+      rows.push(entry.outcome);
+    },
+  });
+  const press = (answer?: string) =>
+    session.act(tab(), { action: 'press', value: 'Enter' }, undefined, {
+      ...CALLER,
+      ...(answer === undefined ? {} : { ownerGrant: answer }),
+    });
+  let current: TabHandle | undefined;
+  const tab = (): TabHandle => {
+    assert.ok(current !== undefined);
+    return current;
+  };
+  try {
+    current = await openedTab({ bridge, ext, session });
+    const keys = (): number => cdpCalls(ext, 'Input.dispatchKeyEvent').length;
+    const acted = async (count: number): Promise<void> => {
+      await waitFor(() => rows.filter((row) => row === 'acted').length >= count, `acted #${count}`);
+    };
+
+    // Asked: nothing crosses, and the ask says what, where and that it is not money.
+    const first = await press().then(
+      () => assert.fail('a consequential key must ask'),
+      (error: unknown) => error,
+    );
+    assert.ok(first instanceof AttachedError && first.rule === 'attached.needs_approval');
+    assert.ok(!first.message.includes('MAY MOVE MONEY'));
+    assert.equal(keys(), 0, 'nothing crossed before the answer');
+    const id1 = askedId(first);
+
+    // Yes: performed. The same step again in this claim is not asked about again.
+    void press(`approval:${id1}`).catch(() => undefined);
+    await acted(1);
+    const perStep = keys();
+    assert.ok(perStep > 0, 'the approved key crossed');
+    void press().catch(() => undefined);
+    await acted(2);
+
+    // Money: asked in capital letters, spent by the click, and a second click is a new question.
+    focus = { tag: 'button', accessibleName: 'Pay now' };
+    const pay = await press().then(
+      () => assert.fail('a payment must ask'),
+      (error: unknown) => error,
+    );
+    assert.ok(pay instanceof AttachedError && pay.message.includes('MAY MOVE MONEY'));
+    const id2 = askedId(pay);
+    void press(`approval:${id2}`).catch(() => undefined);
+    await acted(3);
+    const again = await press().then(
+      () => assert.fail('a second payment click must ask again'),
+      (error: unknown) => error,
+    );
+    assert.ok(askedId(again) !== id2);
+    await assert.rejects(
+      press(`approval:${id2}`),
+      (error: unknown) =>
+        error instanceof AttachedError &&
+        error.rule === 'attached.grant_invalid' &&
+        error.message.includes('one click'),
+      'the spent id answers nothing',
+    );
+
+    // An answer for one step does not answer another; a decline ends the ask.
+    focus = { tag: 'button', accessibleName: 'Remove' };
+    const remove = await press().then(
+      () => assert.fail('a removal must ask'),
+      (error: unknown) => error,
+    );
+    const id3 = askedId(remove);
+    focus = { tag: 'button', accessibleName: 'Delete' };
+    await assert.rejects(
+      press(`approval:${id3}`),
+      (error: unknown) =>
+        error instanceof AttachedError &&
+        error.rule === 'attached.grant_invalid' &&
+        error.message.includes('different step'),
+    );
+    focus = { tag: 'button', accessibleName: 'Remove' };
+    await assert.rejects(
+      press(`decline:${id3}`),
+      (error: unknown) =>
+        error instanceof AttachedError && error.rule === 'attached.approval_declined',
+    );
+    await assert.rejects(
+      press(`approval:${id3}`),
+      (error: unknown) =>
+        error instanceof AttachedError &&
+        error.rule === 'attached.grant_invalid' &&
+        error.message.includes('declined'),
+    );
+    await assert.rejects(
+      press('approval:00000000'),
+      (error: unknown) => error instanceof AttachedError && error.rule === 'attached.grant_invalid',
+      'an id nobody was asked with answers nothing',
+    );
+
+    // A step that carries a value is never approvable, whoever answers.
+    await assert.rejects(
+      session.act(tab(), { action: 'type', ref: 'e1', value: 'x' }, undefined, {
+        ...CALLER,
+        ownerGrant: `approval:${id3}`,
+      }),
+      (error: unknown) =>
+        error instanceof AttachedError &&
+        error.rule === 'attached.grant_invalid' &&
+        error.message.includes('stays with the owner'),
+    );
+
+    assert.equal(keys(), perStep * 3, 'exactly the three approved steps crossed');
+    assert.deepEqual(rows, [
+      'attached.needs_approval',
+      'acted',
+      'acted',
+      'attached.needs_approval',
+      'acted',
+      'attached.needs_approval',
+      'attached.grant_invalid',
+      'attached.needs_approval',
+      'attached.grant_invalid',
+      'attached.approval_declined',
+      'attached.grant_invalid',
+      'attached.grant_invalid',
+      'attached.grant_invalid',
+    ]);
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
+test('an approval never opens a password field, and the field refusal needs no ask', async () => {
+  const { bridge, ext, session } = await live({
+    attachedActSites: ['example.com'],
+    elementFactsProbe: () =>
+      Promise.resolve({ tag: 'input', inputType: 'password', accessibleName: 'Password' }),
+    pageSecretProbe: () => Promise.resolve(true),
+  });
+  try {
+    const tab = await openedTab({ bridge, ext, session });
+    for (const ownerGrant of [undefined, 'approval:0123abcd']) {
+      await assert.rejects(
+        session.act(tab, { action: 'click', ref: 'e1' }, undefined, {
+          ...CALLER,
+          ...(ownerGrant === undefined ? {} : { ownerGrant }),
+        }),
+        (error: unknown) =>
+          error instanceof AttachedError &&
+          (error.rule === 'attached.field_forbidden' || error.rule === 'attached.grant_invalid'),
+      );
+    }
+    assert.equal(cdpCalls(ext, 'Input.dispatchMouseEvent').length, 0);
   } finally {
     session.detach().catch(() => undefined);
   }

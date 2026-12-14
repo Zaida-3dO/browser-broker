@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   ALWAYS_ALLOWED,
+  APPROVABLE_VERBS,
   CONSEQUENCE_PAIRS,
   CONSEQUENCE_WORDS,
   GRANT_CLOCK_SKEW_SECONDS,
@@ -19,6 +20,7 @@ import {
   isConsequentialText,
   modifierTokensOf,
   parseKey,
+  summariseConsequence,
   verifyOwnerGrant,
   type ActTarget,
   type GateRefusal,
@@ -1817,4 +1819,118 @@ test('an evaluate grant verifies once for its own expression, and for nothing a 
   ] as const) {
     assert.equal(verifyOwnerGrant(token, SECRET, wrong, ISSUED + 1, fresh), 'forged', name);
   }
+});
+
+// ── The approval seam ──────────────────────────────────────────────────────
+//
+// With the seam off (`approval` absent) every consequential row above answers
+// `needs_owner`, unchanged. These rows are the seam on: what it turns into an
+// ask, what it lets through once asked, and what no answer ever reaches.
+
+const PAY: ActTarget = { accessibleName: 'Pay', role: 'button', tag: 'button' };
+
+test('approval seam: a consequential click is asked, approved once matched, and otherwise unchanged', () => {
+  const ask = (input: Partial<Parameters<typeof decide>[0]>): string =>
+    decide({
+      siteHost: 'example.com',
+      verb: 'click',
+      target: PAY,
+      pageHasSecretField: false,
+      actSites: SITES,
+      ...input,
+    }).decision;
+
+  // The seam off, asked, and answered.
+  assert.equal(ask({}), 'attached.needs_owner', 'off: the old refusal, byte for byte');
+  assert.equal(ask({ approval: 'available' }), 'attached.needs_approval');
+  assert.equal(ask({ approval: 'approved' }), 'allow');
+
+  // A click is asked about on a submit button of a page holding a secret field.
+  const submit: ActTarget = { accessibleName: 'Next', tag: 'input', inputType: 'submit' };
+  assert.equal(ask({ target: submit, pageHasSecretField: true }), 'attached.needs_owner');
+  assert.equal(
+    ask({ target: submit, pageHasSecretField: true, approval: 'available' }),
+    'attached.needs_approval',
+  );
+  assert.equal(ask({ target: submit, pageHasSecretField: true, approval: 'approved' }), 'allow');
+
+  // Only the verbs in the list can be approved; a step that carries a value stays with the owner.
+  assert.deepEqual([...APPROVABLE_VERBS], ['click', 'check', 'press']);
+  for (const verb of ['type', 'fill', 'select', 'fill_form', 'drag'] as const) {
+    for (const approval of ['available', 'approved'] as const) {
+      assert.equal(
+        ask({ verb, target: PAY, value: 'x', approval }),
+        'attached.needs_owner',
+        `${verb} with the seam ${approval}`,
+      );
+    }
+  }
+  assert.equal(
+    ask({ verb: 'press', target: TEXT_BOX, value: 'Enter', approval: 'available' }),
+    'attached.needs_approval',
+  );
+
+  // Nothing an approval says reaches past a rule above the consequence table.
+  const password: ActTarget = { accessibleName: 'Password', tag: 'input', inputType: 'password' };
+  assert.equal(ask({ target: password, approval: 'approved' }), 'attached.field_forbidden');
+  assert.equal(
+    ask({ target: { tag: 'iframe', accessibleName: 'Pay' }, approval: 'approved' }),
+    'attached.field_forbidden',
+  );
+  assert.equal(
+    ask({ target: { ...PAY, frameHost: 'other.test' }, approval: 'approved' }),
+    'attached.act_site_off_list',
+  );
+  assert.equal(
+    ask({ siteHost: 'elsewhere.test', approval: 'approved' }),
+    'attached.act_site_off_list',
+  );
+  assert.equal(ask({ repeatAfterNavigation: true, approval: 'approved' }), 'attached.act_repeat');
+
+  // An operator's grant is its own path, and a bad one is still refused.
+  assert.equal(
+    ask({ grant: { present: true, verdict: 'forged' }, approval: 'approved' }),
+    'attached.grant_invalid',
+  );
+  assert.equal(
+    ask({ grant: { present: true, verdict: 'no_secret' }, approval: 'approved' }),
+    'attached.no_grant',
+  );
+});
+
+test('approval seam: what an ask tells the owner — the cause, and whether money may move', () => {
+  const sum = (target: ActTarget | undefined, path: string, verb: PageAction = 'click') =>
+    summariseConsequence({ verb, ...(target ? { target } : {}), pageHasSecretField: false }, path);
+
+  const pay = sum(PAY, '/basket');
+  assert.equal(pay.moneyMoving, true);
+  assert.match(pay.cause, /"pay" in its name/);
+
+  // The page counts as well as the button: "Continue" on a transfer page.
+  assert.equal(
+    sum({ accessibleName: 'Continue', tag: 'button' }, '/transfers/new').moneyMoving,
+    true,
+  );
+  assert.equal(
+    sum({ accessibleName: 'Delete draft', tag: 'button' }, '/mail/u/1').moneyMoving,
+    false,
+  );
+
+  // Base verbs move money; the plural and gerund nouns that name a list or a place do not.
+  assert.equal(sum({ accessibleName: 'Invest', tag: 'button' }, '/').moneyMoving, true);
+  assert.equal(sum({ accessibleName: 'Orders', tag: 'a' }, '/').moneyMoving, false);
+  assert.equal(sum({ accessibleName: 'Trading', tag: 'a' }, '/').moneyMoving, false);
+  assert.equal(sum({ accessibleName: 'Top up', tag: 'button' }, '/').moneyMoving, true);
+
+  // A submit with no word names its own cause; a key names that.
+  const submit = summariseConsequence(
+    {
+      verb: 'click',
+      target: { accessibleName: 'Next', tag: 'input', inputType: 'submit' },
+      pageHasSecretField: true,
+    },
+    '/',
+  );
+  assert.match(submit.cause, /submits.*password or card field/);
+  assert.match(sum(TEXT_BOX, '/', 'press').cause, /key/);
 });

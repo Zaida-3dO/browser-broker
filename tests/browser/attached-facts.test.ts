@@ -172,6 +172,45 @@ test('controlFacts: the same raw read decides differently with and without its s
 // ── the readers, against real pages ────────────────────────────────────────
 
 test(
+  'B0: a button with no form owner is not a submit; one a form can receive still is, on a page with a secret field',
+  { skip: available ? false : skipReason() },
+  async () => {
+    await withPage(
+      `<button id="free">Download attachment</button>
+       <button id="plain" type="button">Open</button>
+       <button id="typed" type="submit">Go</button>
+       <form><button id="inform">Next</button></form>
+       <form id="f2"></form><button id="owned" form="f2">Continue</button>`,
+      async (page) => {
+        const verdictOn = (facts: ReturnType<typeof controlFacts> | null): string =>
+          decide({
+            siteHost: 'example.com',
+            verb: 'click',
+            ...(facts === null ? {} : { target: facts }),
+            // The page holds a secret field, or a frame the broker cannot look into.
+            pageHasSecretField: true,
+            actSites: SITES,
+          }).decision;
+        const seen: Record<string, [string | undefined, string]> = {};
+        for (const id of ['free', 'plain', 'typed', 'inform', 'owned']) {
+          await page.locator(`#${id}`).focus();
+          const facts = await readFocusedControl(page);
+          assert.ok(facts !== null, `${id} is readable`);
+          seen[id] = [facts.inputType, verdictOn(facts)];
+        }
+        assert.deepEqual(seen, {
+          free: ['button', 'allow'],
+          plain: ['button', 'allow'],
+          typed: ['submit', 'attached.needs_owner'],
+          inform: ['submit', 'attached.needs_owner'],
+          owned: ['submit', 'attached.needs_owner'],
+        });
+      },
+    );
+  },
+);
+
+test(
   'B1: the focused-control read carries type and autocomplete, so a password box holding the cursor is a password box',
   { skip: available ? false : skipReason() },
   async () => {

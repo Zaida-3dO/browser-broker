@@ -287,6 +287,18 @@ export interface GateInput {
    */
   readonly grant?: GrantState;
   /**
+   * The approval seam, for a session that can ask its owner for a step
+   * instead of turning it away. **Absent** is the seam not engaged: a
+   * consequential step answers `needs_owner`, exactly as before.
+   * `available` turns that answer into `needs_approval` for the verbs in
+   * {@link APPROVABLE_VERBS}; `approved` is the owner's yes to this exact
+   * step, which the session has already matched to the click, and lets such
+   * a step through. Neither value ever clears a field, the site fence or any
+   * rule above the consequence table, and neither applies to a step an
+   * operator's grant is attached to.
+   */
+  readonly approval?: 'available' | 'approved';
+  /**
    * Whether this is the same ref and verb as an act that landed within the
    * last 30 s **and** a navigation has happened since that act. The window
    * itself is the session's to keep; this gate only honours the answer.
@@ -325,6 +337,9 @@ export type GateRefusal =
   | 'attached.act_site_off_list'
   | 'attached.field_forbidden'
   | 'attached.needs_owner'
+  | 'attached.needs_approval'
+  | 'attached.approval_declined'
+  | 'attached.approval_expired'
   | 'attached.act_repeat'
   | 'attached.grant_invalid'
   | 'attached.no_grant'
@@ -493,7 +508,8 @@ export function decide(input: GateInput): GateDecision {
   if (consequential) {
     if (grant === undefined) {
       // The agent's path: the seam was never engaged. The ask is the
-      // answer — the owner does the step via `browser_sign_in`.
+      // answer — the owner does the step via `browser_sign_in`, or, where
+      // the session can ask, approves it first.
       const matched = consequenceOf(control);
       const cause =
         matched !== undefined
@@ -501,6 +517,13 @@ export function decide(input: GateInput): GateDecision {
           : input.pageHasSecretField && control?.inputType === 'submit'
             ? ' (a button that submits, on a page that holds a password or card field or a frame the broker cannot look into)'
             : '';
+      if (input.approval !== undefined && APPROVABLE_VERBS.includes(verb)) {
+        if (input.approval === 'approved') return { decision: 'allow' };
+        return refusal(
+          'attached.needs_approval',
+          `This step is consequential${cause}, so the owner approves it first.`,
+        );
+      }
       return refusal(
         'attached.needs_owner',
         `This step is consequential${cause}, so the owner does it: call browser_sign_in with what to press.`,
@@ -527,6 +550,108 @@ export function decide(input: GateInput): GateDecision {
   }
 
   return { decision: 'allow' };
+}
+
+/**
+ * The verbs an owner can approve instead of doing themselves. A step that
+ * carries a value of its own — typed or filled text, a chosen option, a
+ * dragged pair — is the owner's to do: what would be shown to approve it is
+ * the very text that must not travel.
+ */
+export const APPROVABLE_VERBS: readonly PageAction[] = ['click', 'check', 'press'];
+
+/**
+ * Words that name moving money, in the base form a button uses ("Pay",
+ * "Transfer", "Invest"). Plurals and gerunds are left out on purpose: a
+ * label like "Orders" or "Trading" names a place or a list, and an ask for
+ * one that is only that is remembered for the claim like any other ask.
+ */
+const MONEY_WORDS: ReadonlySet<string> = new Set([
+  'pay',
+  'payment',
+  'payout',
+  'buy',
+  'purchase',
+  'checkout',
+  'transfer',
+  'send',
+  'withdraw',
+  'withdrawal',
+  'deposit',
+  'order',
+  'sell',
+  'trade',
+  'invest',
+  'bid',
+  'donate',
+  'wire',
+  'settle',
+  'redeem',
+  'refund',
+]);
+
+/** Words in a page's path that name a page where money moves. */
+const MONEY_PATH_WORDS: ReadonlySet<string> = new Set([
+  'pay',
+  'payment',
+  'payments',
+  'transfer',
+  'transfers',
+  'checkout',
+  'withdraw',
+  'withdrawal',
+  'deposit',
+  'purchase',
+  'buy',
+  'send',
+  'sell',
+  'trade',
+  'invest',
+  'basket',
+  'cart',
+  'billing',
+]);
+
+/** What an approval request tells its owner about a step, in plain words. */
+export interface ConsequenceSummary {
+  /** Why the step is consequential, naming the table word and where it was read, never the page's text. */
+  readonly cause: string;
+  /** Whether the step, or the page it is on, may move money. */
+  readonly moneyMoving: boolean;
+}
+
+/**
+ * Why a step is consequential and whether money may move with it. The page
+ * path (no query, no fragment) is read as well as the control: a plain
+ * "Continue" on a transfer page moves money as much as a button called
+ * "Transfer". Nothing here echoes a field value.
+ */
+export function summariseConsequence(
+  input: Pick<GateInput, 'verb' | 'target' | 'focusedControl' | 'pageHasSecretField'>,
+  pagePath: string,
+): ConsequenceSummary {
+  const control = input.target ?? input.focusedControl ?? undefined;
+  const matched = consequenceOf(control);
+  const words = control
+    ? [
+        ...tokens(control.accessibleName),
+        ...tokens(control.role),
+        ...(control.names ?? []).flatMap(tokens),
+      ]
+    : [];
+  const topUp = words.includes('top') && words.includes('up');
+  const moneyByControl = topUp || words.some((word) => MONEY_WORDS.has(word));
+  const moneyByPage = tokens(pagePath).some((word) => MONEY_PATH_WORDS.has(word));
+  let cause = 'a step the broker treats as consequential';
+  if (matched !== undefined) {
+    cause = `the word "${matched.word}" in its ${matched.source}`;
+  } else if (input.pageHasSecretField && control?.inputType === 'submit') {
+    cause =
+      'a button that submits, on a page that holds a password or card field or a frame the broker cannot look into';
+  } else if (input.verb === 'press') {
+    cause = 'a key that can submit a form or act on the page';
+  }
+  return { cause, moneyMoving: moneyByControl || moneyByPage };
 }
 
 /** The verbs that put characters into a control. */

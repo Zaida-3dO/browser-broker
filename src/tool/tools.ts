@@ -584,7 +584,9 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           'A one-time owner grant for a consequential step on an attached browser, supplied only ' +
           'by the operator side when retrying the exact step the owner approved. It answers one ' +
           'call on one lease for one named control on one host, then it is spent. Leaving it out ' +
-          'is normal: on an attached browser, consequential steps go through browser_sign_in.',
+          'is normal: a consequential step on an attached browser comes back with an ask for the ' +
+          "owner's approval, and you answer it as that refusal says, with owner_grant " +
+          '"approval:<id>" or "decline:<id>".',
       },
       {
         name: 'request',

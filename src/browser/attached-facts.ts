@@ -188,6 +188,7 @@ interface PageNode {
   type?: unknown;
   value?: unknown;
   isContentEditable?: boolean;
+  form?: unknown;
   innerText?: string;
   shadowRoot?: unknown;
   ownerDocument: PageDocument;
@@ -215,7 +216,21 @@ export const READ_CONTROL = (element: unknown): RawControl => {
   const node = element as PageNode;
   const doc = node.ownerDocument;
   const tag = node.tagName.toLowerCase();
-  const inputType = typeof node.type === 'string' ? node.type.toLowerCase() : undefined;
+  let inputType = typeof node.type === 'string' ? node.type.toLowerCase() : undefined;
+  // A `<button>` with no `type` reports `submit`, whether or not any form can
+  // receive it. One with no form owner (not inside a form, no `form` attribute
+  // naming one) and no explicit `type=submit` submits nothing: it is an
+  // ordinary button, and a page's frames the broker cannot look into must not
+  // turn every such button into a submit.
+  if (
+    tag === 'button' &&
+    inputType === 'submit' &&
+    (node.form === null || node.form === undefined) &&
+    (node.getAttribute('type') ?? '').trim().toLowerCase() !== 'submit' &&
+    node.getAttribute('form') === null
+  ) {
+    inputType = 'button';
+  }
   const textTypes = ['text', 'search', 'email', 'url', 'tel', 'number'];
   const editable =
     node.isContentEditable === true ||

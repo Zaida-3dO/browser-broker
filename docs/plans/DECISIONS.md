@@ -3097,6 +3097,54 @@ unbounded one holds a lease on a person's browser.
 - **Showing the owner the result before the agent has it.** The result's shape is the expression's
   choice and the agent is the caller; the residual above is the honest statement of it.
 
+## 13r. A consequential click is asked about, and a button no form can receive is not a submit (2026-12-14)
+
+**The need:** on a listed site, a click the word table or the submit rule called consequential
+ended in `attached.needs_owner` and nothing more, so a person had to do each such step themselves
+even for an ordinary download. Two things were wrong. A `<button>` with no `type` reports `submit`
+whether or not any form can receive it, so on a page whose frames the broker cannot look into (and
+which therefore counts as holding a secret field) every plain button became a submit and was
+refused. And there was no way to say yes.
+
+**The decision:**
+
+1. A `<button>` that has no form owner (not inside a form, no `form` attribute naming one) and no
+   explicit `type=submit` is read as an ordinary button. A button in a form, one a `form` attribute
+   points at, and one that says `type=submit` stay submits. Nothing else about the secret-field
+   rule moves.
+2. For a click, a tick or a key press, a consequential step comes back `attached.needs_approval`
+   instead of `attached.needs_owner`, when the caller is identified (the acting call carries a
+   lease). The refusal says in plain words what would be clicked, on which site and page (the path
+   only, never a query), why it counts as consequential, and the exact question to put to the
+   owner, and gives an id. It carries nothing typed on the page.
+3. The caller asks the owner by whatever means reaches them and repeats the call with
+   `owner_grant` set to `approval:<id>`; a no, or no answer, is `decline:<id>`. The session matches
+   the id to the exact step (site, path, verb, control, ref, key) and its freshness (ten
+   minutes), performs the step, and remembers it for the rest of the claim so the same click is
+   not asked twice. A declined ask, a lapsed one, an id issued for another step and a spent one are
+   each refused by name (`attached.approval_declined`, `attached.approval_expired`,
+   `attached.grant_invalid`).
+4. A step that may move money (a payment, transfer, trade or order word on the control, or a page
+   path that names one) is asked in capital letters and approved **one click at a time**: the
+   approval is spent by the click, never remembered, and the next click is a new question.
+5. Not approvable, so still the owner's: any verb that carries a value (type, fill, select,
+   fill_form, drag), every password, one-time-code and card field, a frame the broker cannot look
+   into, a site off the act list, and the repeat guard. An operator's signed grant is unchanged.
+
+**What this does not do, plainly:** the answer reaches the broker through the caller, because the
+broker is a separate process that its client cannot be asked through. The broker therefore checks
+that an answer belongs to the step it was asked for and has not been replayed, but it cannot tell
+a real yes from an invented one. Each ask and each step performed is a row in the action log. Closing
+the gap means the client answering an approval request on the broker's behalf, which the broker can
+adopt without changing this contract.
+
+**Considered and not built: a click-word tier that lets benign-looking words through.** The refused
+labels it was meant for (a navigation tab called "Invest", an export row naming "Orders", an instrument row, a currency row) cannot be told
+from the real thing by their words, and the structure that would tell them apart (a tab, a list
+row) was never seen on a page that could be examined. With asking in place each of them is an
+approvable step, remembered for the claim, and plural and gerund labels ("Orders", "Trading") are
+not marked as money.
+
 ## 14. Still open
 
 Closed items keep their place here as struck-through pointers rather than being deleted, because
