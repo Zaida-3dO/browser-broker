@@ -180,10 +180,16 @@ export async function stepSchema(
       // This is the assertion that makes suspending the pragma safe rather
       // than merely quiet: without it, turning enforcement off would trade a
       // loud failure for a silent one.
+      //
+      // **Its own rule, not `startup.schema_stepped`.** That one means the
+      // store is newer than this build, and the way out is a newer build; this
+      // one means the store is older and the step itself could not carry it
+      // forward cleanly, which a newer launcher does not fix. A caller reading
+      // the rule has to be able to tell the two apart (§7.2).
       const violations = db.pragma('foreign_key_check') as unknown[];
       if (violations.length > 0) {
         throw new StartupRefusal(
-          'startup.schema_stepped',
+          'startup.schema_step_intact',
           `Stepping the schema from version ${String(from)} to ${String(expected)} left ${String(violations.length)} row(s) naming something that does not exist. The store has been left at version ${String(from)} rather than committed in that state.`,
         );
       }

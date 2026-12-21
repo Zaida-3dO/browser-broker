@@ -613,7 +613,14 @@ test(
 
     await assert.rejects(
       stepSchema(store.db, [...STEPS.filter((step) => step.version <= 4), orphaning], 5),
-      StartupRefusal,
+      (error: unknown) => {
+        assert.ok(error instanceof StartupRefusal);
+        // Its own rule: `startup.schema_stepped` means a store newer than the
+        // build, and the advice a caller is given for that one is wrong here.
+        assert.equal(error.rule, 'startup.schema_step_intact');
+        assert.match(error.message, /from version 4 to 5/);
+        return true;
+      },
     );
 
     // Rolled back: the version did not move and the data is untouched.

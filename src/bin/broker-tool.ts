@@ -52,7 +52,13 @@ try {
     throw error;
   }
   process.stderr.write(`refused (${error.rule}): ${error.message}\n`);
-  startupRefusal = { rule: error.rule, message: error.message, version: await readVersion() };
+  // The version only labels the refusal, so failing to read it must not turn
+  // a readable refusal into a process that dies before it serves anything.
+  startupRefusal = {
+    rule: error.rule,
+    message: error.message,
+    version: await readVersion().catch(() => 'unknown'),
+  };
 }
 
 try {

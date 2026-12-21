@@ -471,7 +471,10 @@ export function serviceUnavailable(startup?: {
  *
  * The way out depends on the rule. A store newer than this build is by far
  * the commonest case — a launcher that pins an old release — so it gets a
- * specific instruction; any other startup refusal is quoted as it was given.
+ * specific instruction. A schema step that would have left the store
+ * inconsistent is the opposite case (the store is older than the build), so
+ * advice about pinned launchers would send the reader the wrong way; it gets
+ * its own. Any other startup refusal is quoted as it was given.
  */
 function startupRefusalMessage(
   startup: { readonly rule: string; readonly message: string; readonly version: string },
@@ -480,6 +483,9 @@ function startupRefusalMessage(
   const head = `The browser broker (build ${startup.version}) did not start, so "${operation}" was not run: ${startup.message}`;
   if (startup.rule === 'startup.schema_stepped') {
     return `${head} To fix it, launch a current build: if a project or folder .mcp.json starts its own copy of this broker with a pinned version (for example an npx call naming a release), remove that entry or point it at the shared broker. Nothing was changed in the store.`;
+  }
+  if (startup.rule === 'startup.schema_step_intact') {
+    return `${head} The store is older than this build, and the upgrade was rolled back: nothing in it was changed, and an earlier build that expects its current schema version can still use it. Starting this build again will refuse the same way, because this build cannot carry those rows forward and has no command that repairs them. Report it with this build's version and both schema versions, and run the earlier build until a build that steps this store cleanly is available.`;
   }
   return `${head} Fix what the message names and start the broker again.`;
 }

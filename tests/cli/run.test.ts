@@ -258,19 +258,55 @@ test('login without a service refuses for its own reason, not as an unknown word
 });
 
 test('a service that failed to start answers every call with why, the build and the way out', async () => {
-  const service = serviceUnavailable({
-    rule: 'startup.schema_stepped',
-    message: 'The store is at schema version 14 and this build understands version 11.',
-    version: '0.7.0',
-  });
-  const outcome = await service.perform({ operation: 'claim', adapter: 'tool-stdio', arguments: {} });
-  assert.ok(outcome.outcome === 'refused');
-  assert.equal(outcome.rule, 'startup.schema_stepped');
-  assert.match(outcome.message, /version 14/);
-  assert.match(outcome.message, /version 11/);
-  assert.match(outcome.message, /build 0\.7\.0/);
-  assert.match(outcome.message, /\.mcp\.json/);
-  assert.doesNotMatch(outcome.message, /not present/);
+  // The way out is keyed on the rule. Only a store newer than the build is
+  // about a pinned, older launcher; a step that would have left the store
+  // inconsistent is the opposite case, and pointing that reader at a launcher
+  // entry sends them the wrong way.
+  const cases: readonly {
+    rule: string;
+    message: string;
+    says: readonly RegExp[];
+    never: readonly RegExp[];
+  }[] = [
+    {
+      rule: 'startup.schema_stepped',
+      message: 'The store is at schema version 14 and this build understands version 11.',
+      says: [/version 14/, /version 11/, /\.mcp\.json/, /launch a current build/],
+      never: [/rolled back/],
+    },
+    {
+      rule: 'startup.schema_step_intact',
+      message:
+        'Stepping the schema from version 13 to 14 left 2 row(s) naming something that does not exist. The store has been left at version 13 rather than committed in that state.',
+      says: [/version 13 to 14/, /older than this build/, /rolled back/, /earlier build/],
+      never: [/\.mcp\.json/, /pinned/, /launch a current build/],
+    },
+    {
+      rule: 'config.value_readable',
+      message: 'BROKER_DB is set but empty.',
+      says: [/BROKER_DB/, /Fix what the message names/],
+      never: [/\.mcp\.json/, /rolled back/],
+    },
+  ];
+  for (const { rule, message, says, never } of cases) {
+    const service = serviceUnavailable({ rule, message, version: '0.7.0' });
+    const outcome = await service.perform({
+      operation: 'claim',
+      adapter: 'tool-stdio',
+      arguments: {},
+    });
+    assert.ok(outcome.outcome === 'refused');
+    assert.equal(outcome.rule, rule);
+    assert.match(outcome.message, /build 0\.7\.0/);
+    assert.match(outcome.message, /"claim" was not run/);
+    assert.doesNotMatch(outcome.message, /not present/);
+    for (const pattern of says) {
+      assert.match(outcome.message, pattern, `${rule} should say ${String(pattern)}`);
+    }
+    for (const pattern of never) {
+      assert.doesNotMatch(outcome.message, pattern, `${rule} must not say ${String(pattern)}`);
+    }
+  }
 });
 
 test('a refusal exits non-zero and names the rule on the error stream', async () => {
