@@ -152,7 +152,7 @@ const defaultStreams: Streams = {
  * The version this build reports. Read from the manifest rather than written
  * twice, so the two cannot disagree.
  */
-async function readVersion(): Promise<string> {
+export async function readVersion(): Promise<string> {
   const manifest = await import('../../package.json', { with: { type: 'json' } });
   const version: unknown = (manifest.default as { version?: unknown }).version;
   return typeof version === 'string' ? version : '0.0.0';
@@ -432,7 +432,28 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
  * {@link BrokerService} and every command routes to it with nothing else
  * changing.
  */
-export function serviceUnavailable(): BrokerService {
+export function serviceUnavailable(startup?: {
+  readonly rule: string;
+  readonly message: string;
+  readonly version: string;
+}): BrokerService {
+  if (startup !== undefined) {
+    // **The service could not start, and every call says why.** A caller
+    // that spawned this process never sees its error stream, so the first
+    // refusal it reads has to carry the cause: the rule that refused, the
+    // build that refused, and what to change. Answering "not built" here
+    // sent people looking for a missing feature when the real problem was a
+    // launcher pinned to an older build than the store.
+    return {
+      perform: (request) =>
+        Promise.resolve({
+          outcome: 'refused' as const,
+          code: 'service_unavailable',
+          rule: startup.rule,
+          message: startupRefusalMessage(startup, request.operation),
+        }),
+    };
+  }
   return {
     perform: (request) =>
       Promise.resolve({
@@ -442,6 +463,25 @@ export function serviceUnavailable(): BrokerService {
         message: `The service layer this build would call for "${request.operation}" is not present. Supply a service to run this command.`,
       }),
   };
+}
+
+/**
+ * What a call answers when the service refused to start: the cause as the
+ * refusal stated it, the build that refused, and the way out.
+ *
+ * The way out depends on the rule. A store newer than this build is by far
+ * the commonest case — a launcher that pins an old release — so it gets a
+ * specific instruction; any other startup refusal is quoted as it was given.
+ */
+function startupRefusalMessage(
+  startup: { readonly rule: string; readonly message: string; readonly version: string },
+  operation: string,
+): string {
+  const head = `The browser broker (build ${startup.version}) did not start, so "${operation}" was not run: ${startup.message}`;
+  if (startup.rule === 'startup.schema_stepped') {
+    return `${head} To fix it, launch a current build: if a project or folder .mcp.json starts its own copy of this broker with a pinned version (for example an npx call naming a release), remove that entry or point it at the shared broker. Nothing was changed in the store.`;
+  }
+  return `${head} Fix what the message names and start the broker again.`;
 }
 
 interface OperationContext {

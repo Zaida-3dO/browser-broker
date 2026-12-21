@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { run } from '../../src/cli/index.ts';
+import { run, serviceUnavailable } from '../../src/cli/index.ts';
 import { OPERATION_COMMANDS, STANDALONE_COMMANDS } from '../../src/cli/commands.ts';
 import { makeTempStore } from '../helpers/temp-store.ts';
 import { sharePath } from '../helpers/paths.ts';
@@ -255,6 +255,22 @@ test('login without a service refuses for its own reason, not as an unknown word
   assert.match(result.err.join('\n'), /service\.not_built/);
   // And it says what it would have risked, rather than only that it failed.
   assert.match(result.err.join('\n'), /window/);
+});
+
+test('a service that failed to start answers every call with why, the build and the way out', async () => {
+  const service = serviceUnavailable({
+    rule: 'startup.schema_stepped',
+    message: 'The store is at schema version 14 and this build understands version 11.',
+    version: '0.7.0',
+  });
+  const outcome = await service.perform({ operation: 'claim', adapter: 'tool-stdio', arguments: {} });
+  assert.ok(outcome.outcome === 'refused');
+  assert.equal(outcome.rule, 'startup.schema_stepped');
+  assert.match(outcome.message, /version 14/);
+  assert.match(outcome.message, /version 11/);
+  assert.match(outcome.message, /build 0\.7\.0/);
+  assert.match(outcome.message, /\.mcp\.json/);
+  assert.doesNotMatch(outcome.message, /not present/);
 });
 
 test('a refusal exits non-zero and names the rule on the error stream', async () => {

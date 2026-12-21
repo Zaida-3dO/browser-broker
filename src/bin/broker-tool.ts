@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { serviceUnavailable } from '../cli/index.ts';
+import { readVersion, serviceUnavailable } from '../cli/index.ts';
 import { BrokerError } from '../errors.ts';
 import { createRuntime } from '../service/runtime.ts';
 import { linesFrom, serveSession } from '../tool/session.ts';
@@ -38,10 +38,13 @@ import { linesFrom, serveSession } from '../tool/session.ts';
  * the protocol stream and one stray line would corrupt the framing for every
  * message after it. The startup refusal below therefore goes to the error
  * stream, and the session still serves — a caller mid-conversation gets
- * refusals it can read rather than a process that vanished.
+ * refusals it can read rather than a process that vanished. Those refusals
+ * carry the startup rule, this build's version and the way out, because the
+ * error stream is usually not read by anyone.
  */
 
 let runtime;
+let startupRefusal: { rule: string; message: string; version: string } | undefined;
 try {
   runtime = await createRuntime({ adapter: 'tool-stdio' });
 } catch (error) {
@@ -49,11 +52,12 @@ try {
     throw error;
   }
   process.stderr.write(`refused (${error.rule}): ${error.message}\n`);
+  startupRefusal = { rule: error.rule, message: error.message, version: await readVersion() };
 }
 
 try {
   await serveSession(linesFrom(process.stdin), {
-    service: runtime?.service ?? serviceUnavailable(),
+    service: runtime?.service ?? serviceUnavailable(startupRefusal),
     streams: {
       write: (line) => process.stdout.write(`${line}\n`),
       log: (line) => process.stderr.write(`${line}\n`),
