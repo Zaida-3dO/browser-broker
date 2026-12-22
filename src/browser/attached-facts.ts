@@ -33,7 +33,7 @@ export function hostOf(url: string): string {
 // ── Reading through the debugger when the page will not be evaluated in ─────
 //
 // Playwright starts every evaluate by handing the page's own `eval` a string.
-// A page that replaces `eval` with a function that throws — banking sites do —
+// A page that overrides `eval` with a function that throws — banking sites do —
 // answers every evaluate with that throw, and a guard that cannot read what
 // it is guarding must refuse. The debugger compiles what it is given and never
 // asks the page, so the same self-contained functions can run there, in the

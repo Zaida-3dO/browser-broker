@@ -336,7 +336,7 @@ export class AttachedRelay {
 
   /**
    * The one debugger command the session may send to a tab itself, rather
-   * than through Playwright. A page that replaces its own `eval` makes every
+   * than through Playwright. A page that overrides its own `eval` makes every
    * Playwright evaluate throw, and the guards' reads are evaluates; the
    * debugger compiles what it is given, so this reaches the page whatever the
    * page did to its globals. Only `Runtime.evaluate` passes, and only for a

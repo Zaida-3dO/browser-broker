@@ -1841,7 +1841,7 @@ test('approval seam: a consequential click is asked, approved once matched, and 
     }).decision;
 
   // The seam off, asked, and answered.
-  assert.equal(ask({}), 'attached.needs_owner', 'off: the old refusal, byte for byte');
+  assert.equal(ask({}), 'attached.needs_owner', 'off: the plain refusal, byte for byte');
   assert.equal(ask({ approval: 'available' }), 'attached.needs_approval');
   assert.equal(ask({ approval: 'approved' }), 'allow');
 

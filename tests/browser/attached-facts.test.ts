@@ -592,7 +592,7 @@ test(
   },
 );
 
-// ── a page that replaces its own eval ──────────────────────────────────────
+// ── a page that overrides its own eval ─────────────────────────────────────
 
 /**
  * A line into one tab's debugger, made the way the broker's relay makes it:
@@ -629,7 +629,7 @@ async function debuggerLineFor(page: Page): Promise<DebuggerLine> {
 }
 
 test(
-  'a page that replaces eval: the control read, the secret scan, the focus proof and the password guard all still answer through the debugger',
+  'a page that overrides eval: the control read, the secret scan, the focus proof and the password guard all still answer through the debugger',
   { skip: available ? false : skipReason() },
   async () => {
     const login = `<button id="menu">Statements</button>
@@ -689,7 +689,7 @@ test(
         // one whose worlds both claim the ref are each no read: the caller
         // falls back to the page read, which refuses on this page.
         const worlds = line.worlds();
-        const wrongTab: DebuggerLine = { ...line, url: () => 'https://elsewhere.example/' };
+        const wrongTab: DebuggerLine = { ...line, url: () => 'https://example.com/' };
         const noWorld: DebuggerLine = { ...line, worlds: () => ({ top: undefined, frames: [] }) };
         const twice: DebuggerLine = {
           ...line,

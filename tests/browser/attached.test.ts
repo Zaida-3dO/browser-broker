@@ -1045,7 +1045,7 @@ test('a consequential step by a caller is asked about, naming what is pressed an
         error.message.includes('"approval:'),
     );
     assert.equal(cdpCalls(ext, 'Input.dispatchKeyEvent').length, before);
-    // Without a caller the seam is not engaged, and the old answer stands.
+    // Without a caller the seam is not engaged, and the plain refusal stands.
     await assert.rejects(
       session.act(tab, { action: 'press', value: 'Enter' }),
       (error: unknown) =>
