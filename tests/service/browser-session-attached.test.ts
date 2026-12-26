@@ -64,6 +64,7 @@ function fakeAttachedSession(browser: string): BrowserSession & {
       discovery: { endpoint: 'ws://127.0.0.1:1/cdp/x' },
     }),
     isConnected: () => connected,
+    addressOf: () => undefined,
     openTab: () => Promise.resolve(handle),
     listTabs: () => Promise.resolve([handle]),
     ensureKeeperTab: () => Promise.resolve(handle),

@@ -2527,6 +2527,12 @@ class RealBrowserSession implements BrowserSession {
     return this.#connection.isConnected();
   }
 
+  /** The held page's own record of its address; a tab not held here is not adopted to find out. */
+  addressOf(tab: TabHandle): string | undefined {
+    const page = this.#pages.get(tab.driverTabId);
+    return page === undefined || page.isClosed() ? undefined : page.url();
+  }
+
   /**
    * End this process's connection. **The browser is unaffected.**
    *

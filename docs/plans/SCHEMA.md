@@ -1748,6 +1748,14 @@ Returns the same shape without the key. **This call extends the lease**, and it 
 caller polls with — **so polling is renewing**, which is what makes one duration serve both states
 (§2.5).
 
+For an active lease it also returns **`url`, the address the tab is on right now**, so a caller that
+asked a person to sign in can see that they have. It is read after the commit from what this
+process's open connection has already been told: no round trip, no snapshot, no artifact, and no
+effect on the page, so it answers part-way through a navigation (with the address last committed)
+and is cheap enough to ask every few seconds. It is **absent whenever it is not known**: before the
+tab is first opened, from a process that does not hold the tab, and on a tab that has received a
+secret (§3.8a), whose address could carry it.
+
 Refuses when nothing matches the key, and when the lease has ended — naming the state and when, and
 for an expired one saying plainly that the tab is gone and a fresh request is the way back. **A wrong
 key is still refused**; omitting the key asks a different question, presenting a bad one does not.

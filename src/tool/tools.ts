@@ -401,7 +401,9 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     description:
       'Where your lease stands — and the call that renews it. There is deliberately no separate ' +
       'renew tool: every keyed call extends the lease, and this is the one that does nothing ' +
-      'else. Call it to keep a lease alive, and to poll a queued one. ' +
+      'else. Call it to keep a lease alive, and to poll a queued one. For an active lease it also ' +
+      'answers url, the address the tab is on right now, left out when it is not known; it does ' +
+      'not touch the page, so it is the way to notice that a person has finished signing in. ' +
       'Without a lease key it answers about the pool instead — which browsers are up, how much ' +
       'of the tab budget is in use, how many are waiting — so you can still ask what is going on ' +
       'when you hold no lease or the one you hold has stopped working. Each browser is reported ' +

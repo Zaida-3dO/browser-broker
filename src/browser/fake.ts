@@ -651,6 +651,7 @@ export class FakeBrowserDriver implements BrowserDriver {
     // for the same browser must come back connected, exactly as a real
     // re-attach would.
     let connected = true;
+    const addresses = new Map<string, string>();
     this.#disconnectors.push({ browser, end: () => (connected = false) });
 
     const openTab = (name: DriverCallName): Promise<TabHandle> => {
@@ -671,6 +672,12 @@ export class FakeBrowserDriver implements BrowserDriver {
       // {@link BrowserSession.isConnected} states: it is consulted before
       // every page verb, so it must not perform input/output or throw.
       isConnected: () => connected,
+
+      // Where the last navigation arrived; a tab that has not been driven, or
+      // is not open, has no address to report. Not an entry in the call log:
+      // the seam says this reaches no browser.
+      addressOf: (tab: TabHandle) =>
+        this.#tabsFor(browser).has(tab.driverTabId) ? addresses.get(tab.driverTabId) : undefined,
 
       openTab: () => openTab('openTab'),
 
@@ -805,6 +812,7 @@ export class FakeBrowserDriver implements BrowserDriver {
         // difference between reporting the request and reporting the result.
         const options = this.#options.navigate;
         const arrived = options?.arriveAt?.(url) ?? url;
+        addresses.set(tab.driverTabId, arrived);
         return Promise.resolve({
           url: arrived,
           title: options?.title?.(arrived) ?? `fake page at ${arrived}`,

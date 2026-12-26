@@ -214,6 +214,13 @@ export interface BrokerOptions {
    * be the neatest possible way to undo the whole change.
    */
   readonly checkBrowser?: (browser: BrowserId) => Promise<BrowserLiveness>;
+  /**
+   * The address a tab is on, from a connection this process already holds.
+   * Asked by `status` after the commit; `undefined` when unknown. Synchronous
+   * so that it cannot be a round trip: a status call must answer while the
+   * page is part-way through a navigation.
+   */
+  readonly tabAddress?: (tab: { browserId: BrowserId; tabId: string }) => string | undefined;
 }
 
 /**
@@ -486,8 +493,16 @@ export function createBroker(options: BrokerOptions): Broker {
      */
     poolStatus: () => Promise.resolve(readPoolStatus(options.store.db)),
     status: async (input) => {
-      const result = await run<StatusInput, StatusResult>('status', input);
-      if (result.state !== 'active' || options.checkBrowser === undefined) {
+      const settled = await run<StatusInput, StatusResult>('status', input);
+      if (settled.state !== 'active') {
+        return settled;
+      }
+      const url =
+        settled.tabId === undefined
+          ? undefined
+          : options.tabAddress?.({ browserId: settled.browserId, tabId: settled.tabId });
+      const result = url === undefined ? settled : { ...settled, url };
+      if (options.checkBrowser === undefined) {
         return result;
       }
 
@@ -513,13 +528,15 @@ export function createBroker(options: BrokerOptions): Broker {
       //
       // `tabId` is dropped rather than carried: it names a page in a browser
       // that does not exist, and handing it back invites a caller to address
-      // it. Nothing owns it to close — the browser took it.
-      const { tabId, ...withoutTab } = result;
+      // it. Nothing owns it to close — the browser took it. Its address, if
+      // one was read, goes with it.
+      const { tabId, url: gone, ...withoutTab } = result;
       // Read so that dropping it is a decision the compiler can see rather
       // than an unused binding a later cleanup would "tidy" back into the
       // result. The tab is real in the store; what is gone is the browser
       // holding it, which is why it is omitted here and not closed here.
       void tabId;
+      void gone;
       return {
         ...withoutTab,
         state: 'expired',

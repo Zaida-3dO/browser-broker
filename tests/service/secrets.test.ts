@@ -69,6 +69,7 @@ function recordingSession(options: { typeSecrets?: boolean } = {}): Recorded {
       discovery: { endpoint: 'endpoint' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: async () => {
       calls.push('openTab');
       // Distinct per tab: two leases' tabs are two physical pages.

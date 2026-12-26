@@ -2434,6 +2434,16 @@ export class AttachedBrowserSession implements BrowserSession {
   }
 
   /**
+   * The held page's own record of its address, no I/O. Pages leave the map when
+   * their debugger is taken off, so a tab that cannot be read answers
+   * nothing rather than the address it was last seen on.
+   */
+  addressOf(tab: TabHandle): string | undefined {
+    const page = this.#pages.get(tab.driverTabId);
+    return page === undefined || page.isClosed() ? undefined : page.url();
+  }
+
+  /**
    * End the lease: close the bridge, then the connection.
    *
    * The bridge first, deliberately: closing it stops the listener and tells

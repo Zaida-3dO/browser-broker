@@ -7,6 +7,10 @@ import type {
   ReadArtifact,
   TabHandle,
 } from '../../src/browser/driver.ts';
+import { FakeBrowserDriver } from '../../src/browser/fake.ts';
+import { createBroker, type Broker } from '../../src/service/broker.ts';
+import { browserSessionProvider } from '../../src/service/browser-session.ts';
+import { addressOfTab } from '../../src/service/runtime.ts';
 import { claimInput, withBroker, type BrokerFixture } from '../helpers/broker.ts';
 
 /**
@@ -84,6 +88,7 @@ function redirectingSession(
     // tests exercise is where a navigation lands, which says nothing about
     // whether the connection behind it has ended.
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: async () =>
       await Promise.resolve({ browser: 'regular' as const, driverTabId: 'fresh-tab' }),
     listTabs: async () => await Promise.resolve([handle]),
@@ -328,5 +333,64 @@ test('a navigation that fails reports the requested address and stays not-driven
     assert.equal(result.pageDriven, false);
     assert.equal(result.url, REQUESTED);
     assert.equal(result.title, undefined);
+  });
+});
+
+/**
+ * `status` answers where the tab is **now**, from the connection this process
+ * already holds, and says nothing when it does not know. The absences are the
+ * half worth pinning: each one is a state in which a made-up address, or one
+ * carrying a typed secret, would be worse than none.
+ */
+test('status reports the address the tab is on, and only when this process knows it', async () => {
+  const driver = new FakeBrowserDriver({ navigate: { arriveAt: () => ARRIVED } });
+  await withBroker(async ({ store, environment }) => {
+    const running = { value: false };
+    const processOver = (): Broker => {
+      const browsers = browserSessionProvider({
+        store,
+        environment,
+        driver,
+        // The fake leaves no discovery record on disk, so the machine's answer
+        // about it is supplied: not running until something launches it.
+        isRunning: () =>
+          Promise.resolve(
+            running.value ? { endpoint: 'http://127.0.0.1:0', browserUuid: 'fake' } : undefined,
+          ),
+      });
+      return createBroker({
+        store,
+        environment,
+        adapter: 'cli',
+        session: browsers.session,
+        checkBrowser: browsers.liveness,
+        tabAddress: (tab) => addressOfTab(store.db, browsers.open, tab),
+      });
+    };
+    const holder = processOver();
+    const granted = await holder.claim(claimInput());
+    assert.equal(granted.outcome, 'granted');
+    const { key, tabId } = granted;
+
+    assert.equal('url' in (await holder.status({ key })), false, 'an unopened tab has no address');
+    assert.deepEqual(driver.calls, [], 'asking for a status started a browser');
+
+    await holder.navigate({ key, tabId, url: REQUESTED });
+    running.value = true;
+    const before = driver.calls.length;
+    assert.equal((await holder.status({ key })).url, ARRIVED);
+    assert.equal(
+      'url' in (await processOver().status({ key })),
+      false,
+      'a process holding no connection to the tab guessed at its address',
+    );
+    assert.equal(driver.calls.length, before, 'a status call drove the browser');
+
+    store.db.prepare('INSERT INTO tab_secrets (tab_id, name) VALUES (?, ?)').run(tabId, 'a-secret');
+    assert.equal(
+      'url' in (await holder.status({ key })),
+      false,
+      'a tab that received a secret reported an address that may carry it',
+    );
   });
 });

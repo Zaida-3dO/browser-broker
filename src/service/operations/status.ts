@@ -106,6 +106,17 @@ export interface StatusResult {
    * the layer holding the browser seam settles it after the commit.
    */
   readonly browser?: BrowserLiveness;
+  /**
+   * The address the lease's tab is on right now, **absent when unknown**: the
+   * tab has not been opened, this process holds no connection to it, or it has
+   * received a secret and its address might carry one.
+   *
+   * Settled after the commit like {@link browser}, and read from what the open
+   * connection has already been told, so asking costs no round trip and leaves
+   * the page alone. It is how a caller that asked a person to sign in notices
+   * that they have: the address moves off the sign-in page.
+   */
+  readonly url?: string;
 }
 
 /**

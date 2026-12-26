@@ -245,6 +245,13 @@ export interface BrowserSessions {
    */
   readonly holds: (browser: BrowserId) => boolean;
   /**
+   * The session this process already has open for one browser, if its
+   * connection is still up. **Never acquires one**: for a caller that wants to
+   * read what an open connection knows, and for which starting a browser, or
+   * showing a person a connect page, would be the wrong price for an answer.
+   */
+  readonly open: (browser: BrowserId) => BrowserSession | undefined;
+  /**
    * Detach from every session this process opened.
    *
    * Every failure is swallowed: this runs while a process is exiting, the
@@ -459,10 +466,16 @@ export function browserSessionProvider(options: BrowserSessionProviderOptions): 
 
   const holds = (browser: BrowserId): boolean => settled.has(browser) || inFlight.has(browser);
 
+  const open = (browser: BrowserId): BrowserSession | undefined => {
+    const held = settled.get(browser);
+    return held?.isConnected() === true ? held : undefined;
+  };
+
   return {
     session,
     liveness,
     holds,
+    open,
     close: async () => {
       for (const open of settled.values()) {
         try {

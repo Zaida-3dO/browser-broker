@@ -1,5 +1,6 @@
 import { recordTabCloseFailed, recordTabClosed, settleUnopenedTab } from './arbitration.ts';
 import { settleStrandedTabs } from './reconcile.ts';
+import { receivedSecretNames } from './secrets.ts';
 import { countStrandedTabsFor } from './tabs.ts';
 import type { BrokerService } from '../adapter/service-seam.ts';
 import type { EventAdapter } from './events.ts';
@@ -7,7 +8,11 @@ import { readEnvironment, type Environment } from '../config/environment.ts';
 import { prepareStore, type StoreHandle } from '../store/open.ts';
 import { ArtifactStore } from '../artifacts/store.ts';
 import type { BrowserDriver, BrowserSession } from '../browser/driver.ts';
-import { browserSessionProvider, type BrowserSessionProvider } from './browser-session.ts';
+import {
+  browserSessionProvider,
+  type BrowserSessionProvider,
+  type BrowserSessions,
+} from './browser-session.ts';
 import { serviceFor } from './bridge.ts';
 import { createBroker, type Broker } from './broker.ts';
 
@@ -241,6 +246,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // operating system — not its memoised session, which is the very thing
     // that keeps presenting a dead browser as a working connection.
     checkBrowser: browsers.liveness,
+    tabAddress: (tab) => addressOfTab(store.db, browsers.open, tab),
     artifacts,
     // The same provider closes the tabs the sweep orphaned. Without one,
     // `SCHEMA.md` §2.4b's "a leaked tab is not a leaked lease" describes a
@@ -385,4 +391,37 @@ function resolveDriverTab(db: StoreHandle['db'], tabId: string): Promise<string 
     )
     .get(tabId);
   return Promise.resolve(row?.driverTabId ?? undefined);
+}
+
+/**
+ * The address a tab is on, if a connection this process already holds knows it.
+ *
+ * Reads a row and a field, and never acquires a browser: the caller is a status
+ * call, which must neither wait nor start anything.
+ */
+export function addressOfTab(
+  db: StoreHandle['db'],
+  open: BrowserSessions['open'],
+  tab: { readonly browserId: string; readonly tabId: string },
+): string | undefined {
+  const session = open(tab.browserId);
+  if (session === undefined) {
+    return undefined;
+  }
+  // An address can carry what was typed into the page, and scrubbing it means
+  // resolving the secret again on every poll. A tab that has received one
+  // reports no address instead.
+  if (receivedSecretNames(db, tab.tabId).length > 0) {
+    return undefined;
+  }
+  const row = db
+    .prepare<[string], { driverTabId: string | null }>(
+      'SELECT driver_tab_id AS driverTabId FROM tabs WHERE id = ?',
+    )
+    .get(tab.tabId);
+  if (row === undefined || row.driverTabId === null) {
+    return undefined;
+  }
+  const address = session.addressOf({ browser: tab.browserId, driverTabId: row.driverTabId });
+  return address === '' ? undefined : address;
 }

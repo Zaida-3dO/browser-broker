@@ -454,6 +454,7 @@ function neverDriven(): BrowserSession {
     listTabs: refusal,
     ensureKeeperTab: refusal,
     isConnected: refusal,
+    addressOf: () => undefined,
     detach: refusal,
     closeTab: refusal,
     navigate: refusal,

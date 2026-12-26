@@ -105,6 +105,7 @@ function writingSession(outputDirectory: string): { session: BrowserSession; rea
       discovery: { endpoint: 'http://127.0.0.1:1' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: () => Promise.resolve(handle),
     listTabs: () => Promise.resolve([handle]),
     ensureKeeperTab: () => Promise.resolve(handle),

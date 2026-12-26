@@ -1400,6 +1400,21 @@ export interface BrowserSession extends TabOperations {
   readonly isConnected: () => boolean;
 
   /**
+   * The address a tab is on right now, as this connection already knows it —
+   * or `undefined` when it holds no live page under that name.
+   *
+   * Held to {@link BrowserSession.isConnected}'s terms: **no input/output, no
+   * waiting, no throwing, and nothing that touches the page.** A connection is
+   * told of each navigation as it commits, so the answer is there to be read;
+   * mid-navigation it is the address last committed. A tab this session has
+   * not driven is not looked for, because looking is a round trip.
+   *
+   * Required, for the reason given above: a source that cannot say answers
+   * `undefined` where a reader can see it.
+   */
+  readonly addressOf: (tab: TabHandle) => string | undefined;
+
+  /**
    * End this process's connection. Non-destructive, and the browser is
    * unaffected — see this interface's own note above.
    */

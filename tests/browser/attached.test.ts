@@ -2630,6 +2630,12 @@ test('a navigation the page made itself opens the settle window for the next rea
     const tab = await openedTab({ bridge, ext, session });
     pageNavigatesItself(ext, ext.lastCreatedTabId, 'https://example.com/after-the-click');
     await new Promise((resolve) => setTimeout(resolve, 100));
+    // The address follows the page with nobody asking the browser for it: it is
+    // how a caller sees that a person has finished signing in.
+    const asked = ext.calls.length;
+    assert.equal(session.addressOf(tab), 'https://example.com/after-the-click');
+    assert.equal(ext.calls.length, asked, 'reading the address crossed the bridge');
+    assert.equal(session.addressOf({ browser: BROWSER, driverTabId: 'tab-7' }), undefined);
     stub.partial = 1;
     const text = await readFind(session, tab, FIND_CHECKOUT);
     assert.match(

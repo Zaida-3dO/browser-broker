@@ -74,6 +74,7 @@ function recordingSession(): { calls: string[]; session: BrowserSession } {
       discovery: { endpoint: 'endpoint' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: () => {
       calls.push('openTab');
       return Promise.resolve({ browser: 'desktop' as const, driverTabId: 'tab-7' });

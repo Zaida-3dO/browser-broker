@@ -56,6 +56,7 @@ function recordingSession(): DriverLog {
       discovery: { endpoint: 'endpoint' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: async () => {
       calls.push('openTab');
       return await Promise.resolve({ browser: 'regular' as const, driverTabId: 'fresh-tab' });

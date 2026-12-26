@@ -81,6 +81,7 @@ function recordingSession(
       discovery: { endpoint: 'endpoint' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: () => {
       calls.push('openTab');
       return Promise.resolve({ browser, driverTabId: 'driver-tab' } as TabHandle);

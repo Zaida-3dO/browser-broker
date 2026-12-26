@@ -69,6 +69,7 @@ function brokenSession(failure = new Error('the browser stopped answering')): Br
     // an individual verb, which is a different thing from the connection
     // ending and must not be conflated with it.
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: reject,
     listTabs: () => Promise.resolve([handle]),
     ensureKeeperTab: () => Promise.resolve(handle),
@@ -113,6 +114,7 @@ function workingSession(): BrowserSession {
       discovery: { endpoint: 'endpoint' },
     }),
     isConnected: () => true,
+    addressOf: () => undefined,
     openTab: () => {
       opened += 1;
       return Promise.resolve({
