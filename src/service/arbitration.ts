@@ -16,7 +16,14 @@ import {
 // bypasses it exists to catch. An import path carrying that word fails the
 // scan for a reason that has nothing to do with transactions. Renaming costs
 // nothing; a waiver would silence the whole line permanently.
-import { decideRelease, type ReleaseInput, type ReleaseResult } from './operations/give-back.ts';
+import {
+  decideReclaim,
+  decideRelease,
+  type ReclaimInput,
+  type ReclaimResult,
+  type ReleaseInput,
+  type ReleaseResult,
+} from './operations/give-back.ts';
 import {
   decideAct,
   decideCapture,
@@ -347,6 +354,13 @@ function finishSignInHandler(
   return decideFinishSignIn(scope, input);
 }
 
+function reclaimHandler(
+  scope: ArbitrationScope,
+  input: ReclaimInput,
+): ArbitrationOutcome<ReclaimResult> {
+  return decideReclaim(scope, input);
+}
+
 /**
  * The seven tab-addressed handlers.
  *
@@ -447,6 +461,11 @@ export const ARBITRATION_OPERATIONS = {
     kind: 'claim_released',
     summary: 'Give back whatever this lease holds: a tab, or a place in the queue.',
     handler: releaseHandler,
+  },
+  reclaim: {
+    kind: 'sweep',
+    summary: 'Nobody asked: sweep, and close the ended tabs only this process can reach.',
+    handler: reclaimHandler,
   },
   navigate: {
     kind: 'navigate',

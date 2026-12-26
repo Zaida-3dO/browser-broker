@@ -239,3 +239,117 @@ test('A CLOSE THAT REALLY CLOSED IS STILL RECORDED CLEANLY — the control', asy
     removeDirectory(directory);
   }
 });
+
+test('AN ABANDONED ATTACHED TAB IS CLOSED BY THE PROCESS THAT HOLDS IT, with nobody calling', async () => {
+  // Two processes over one store. An attached tab can be closed only over the
+  // connection that opened it, so the second process here stands for every
+  // chat whose call happens to sweep somebody else's lapsed lease.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-close-attached-'));
+  const browser = await new FakeBrowserDriver().coldStart({
+    browser: 'chrome',
+    profileDirectory: directory,
+    mode: 'headed',
+  });
+  const spawnProcess = async () => {
+    const own = new Set<string>();
+    const closed: string[] = [];
+    const counts = { opened: 0 };
+    const connection: BrowserSession = {
+      ...browser,
+      openTab: async () => {
+        const tab = await browser.openTab();
+        own.add(tab.driverTabId);
+        return tab;
+      },
+      listTabs: async () => (await browser.listTabs()).filter((tab) => own.has(tab.driverTabId)),
+      closeTab: async (tab: TabHandle) => {
+        if (!own.has(tab.driverTabId)) return 'refused';
+        closed.push(tab.driverTabId);
+        return await browser.closeTab(tab);
+      },
+    };
+    const runtime = await createRuntime({
+      adapter: 'tool-stdio',
+      attachedOpener: () => {
+        counts.opened += 1;
+        return Promise.resolve(connection);
+      },
+      env: {
+        BROKER_DB: path.join(directory, 'broker.db'),
+        BROKER_ARTIFACTS_ROOT: path.join(directory, 'artefacts'),
+        BROKER_PROFILE_ROOT: path.join(directory, 'profiles'),
+        BROKER_ATTACHED_BROWSERS: 'chrome',
+        BROKER_ATTACHED_EXTENSION_ID: 'abcdefghijklmnopabcdefghijklmnop',
+      },
+    });
+    return { runtime, closed, counts };
+  };
+  const holder = await spawnProcess();
+  const other = await spawnProcess();
+  const db = holder.runtime.store.db;
+
+  const leaseWithTab = async (): Promise<{ claimId: string; tabId: string }> => {
+    const granted = await holder.runtime.broker.claim({
+      sessionId: 'close-across-processes',
+      browser: 'attached',
+      purpose: 'Leaving a tab behind for the sweep.',
+    });
+    assert.equal(granted.outcome, 'granted');
+    await holder.runtime.broker.navigate({
+      key: granted.key,
+      tabId: granted.tabId,
+      url: 'https://example.com/',
+    });
+    assert.ok(tabRow(granted.tabId).name !== null, 'the lease never opened its tab');
+    return { claimId: granted.claimId, tabId: granted.tabId };
+  };
+  const abandon = (claimId: string): void => {
+    db.prepare(`UPDATE claims SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(
+      claimId,
+    );
+  };
+  const tabRow = (tabId: string) =>
+    db
+      .prepare(`SELECT state, driver_tab_id AS name, close_failed AS failed FROM tabs WHERE id = ?`)
+      .get(tabId) as { state: string; name: string | null; failed: number };
+
+  try {
+    const kept = await leaseWithTab();
+    const sweptElsewhere = await leaseWithTab();
+    const unnoticed = await leaseWithTab();
+
+    // The other process's own call ends the first lease. It can reach no tab
+    // of it, and must neither open a connection to find that out nor write
+    // the close down as one that was tried.
+    abandon(sweptElsewhere.claimId);
+    await other.runtime.broker.claim({
+      sessionId: 'somebody-else',
+      browser: 'regular',
+      purpose: 'Any call sweeps.',
+    });
+    assert.equal(other.counts.opened, 0, 'a sweep opened a connection in a person’s browser');
+    assert.deepEqual(
+      { ...tabRow(sweptElsewhere.tabId), name: null },
+      { state: 'closing', name: null, failed: 0 },
+    );
+
+    // Holding no attached connection, a process has nothing to look for.
+    abandon(unnoticed.claimId);
+    await other.runtime.reclaim();
+    assert.equal(other.counts.opened, 0);
+
+    // One pass by the holder, and no call by anyone, closes both.
+    await holder.runtime.reclaim();
+    assert.equal(tabRow(sweptElsewhere.tabId).state, 'closed');
+    assert.equal(tabRow(unnoticed.tabId).state, 'closed');
+    assert.equal(holder.closed.length, 2, 'the pages themselves were not closed exactly once');
+
+    // A lease still in use is not abandoned.
+    assert.equal(tabRow(kept.tabId).state, 'open');
+    assert.ok(!holder.closed.includes(tabRow(kept.tabId).name ?? ''));
+  } finally {
+    holder.runtime.close();
+    other.runtime.close();
+    removeDirectory(directory);
+  }
+});

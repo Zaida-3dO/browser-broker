@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readVersion, serviceUnavailable } from '../cli/index.ts';
 import { BrokerError } from '../errors.ts';
-import { createRuntime } from '../service/runtime.ts';
+import { createRuntime, type Runtime } from '../service/runtime.ts';
 import { linesFrom, serveSession } from '../tool/session.ts';
 
 /**
@@ -43,7 +43,7 @@ import { linesFrom, serveSession } from '../tool/session.ts';
  * error stream is usually not read by anyone.
  */
 
-let runtime;
+let runtime: Runtime | undefined;
 let startupRefusal: { rule: string; message: string; version: string } | undefined;
 try {
   runtime = await createRuntime({ adapter: 'tool-stdio' });
@@ -61,6 +61,19 @@ try {
   };
 }
 
+/**
+ * How often this process looks for its own abandoned tabs.
+ *
+ * Short against any sensible lease and long against the cost, which is one
+ * transaction. Unreferenced, so it never keeps a finished session alive.
+ */
+const RECLAIM_INTERVAL_MS = 30_000;
+const reclaiming = setInterval(() => {
+  // A pass that fails is a pass the next one repeats.
+  void runtime?.reclaim().catch(() => undefined);
+}, RECLAIM_INTERVAL_MS);
+reclaiming.unref();
+
 try {
   await serveSession(linesFrom(process.stdin), {
     service: runtime?.service ?? serviceUnavailable(startupRefusal),
@@ -70,5 +83,6 @@ try {
     },
   });
 } finally {
+  clearInterval(reclaiming);
   runtime?.close();
 }

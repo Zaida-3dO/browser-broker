@@ -15,7 +15,12 @@ import {
 } from './operations/claim.ts';
 import { CallRefusal, type RefusalCode } from './refusals.ts';
 import { BrokerError, StartupRefusal } from '../errors.ts';
-import type { ReleaseInput, ReleaseResult } from './operations/give-back.ts';
+import type {
+  ReclaimInput,
+  ReclaimResult,
+  ReleaseInput,
+  ReleaseResult,
+} from './operations/give-back.ts';
 import type {
   ActInput,
   ActResult,
@@ -94,6 +99,11 @@ export interface Broker {
   poolStatus: () => Promise<PoolStatusResult>;
   /** **Whatever the lease holds, releasing gives it back** (§2.5, §3.4). */
   release: (input: ReleaseInput) => Promise<ReleaseResult>;
+  /**
+   * Sweep on nobody's behalf, and close the ended tabs the caller's process
+   * holds. Recorded as `internal`: no caller asked for it.
+   */
+  reclaim: (input: ReclaimInput) => Promise<ReclaimResult>;
 
   /**
    * The seven tab-addressed operations (§3.5–§3.11, §3.18).
@@ -308,11 +318,15 @@ export function createBroker(options: BrokerOptions): Broker {
   // than one capture, which is `readDiffSettings`'s own documented split.
   const diffSettings: DiffSettings = options.diffSettings ?? readDiffSettings();
 
-  const run = <Input, Output>(name: string, input: Input): Promise<Output> =>
+  const run = <Input, Output>(
+    name: string,
+    input: Input,
+    adapter: EventAdapter = options.adapter,
+  ): Promise<Output> =>
     runArbitration<Input, Output>({
       store: options.store,
       name,
-      adapter: options.adapter,
+      adapter,
       input,
       ...(options.closeTab === undefined ? {} : { closeTab: options.closeTab }),
     });
@@ -549,6 +563,7 @@ export function createBroker(options: BrokerOptions): Broker {
         ...input,
         settings,
       }),
+    reclaim: (input) => run<ReclaimInput, ReclaimResult>('reclaim', input, 'internal'),
     navigate: (input) => run<NavigateInput, NavigateResult>('navigate', withBrowser(input)),
     // The upload root, for the one verb that reads a file from this machine.
     // Read from the environment snapshot here and handed in, rather than read

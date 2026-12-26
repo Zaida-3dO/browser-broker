@@ -381,18 +381,21 @@ export function settleStrandedTabs(
   browserId: string,
   openDriverTabIds: readonly string[],
   at: string,
+  /** Leave rows touched since this moment. */
+  untouchedSince: string = at,
 ): number {
   const stranded = db
-    .prepare<[string], { tabId: string; driverTabId: string | null }>(
+    .prepare<[string, string], { tabId: string; driverTabId: string | null }>(
       `SELECT tabs.id AS tabId, tabs.driver_tab_id AS driverTabId
          FROM tabs
          JOIN claims ON claims.id = tabs.claim_id
         WHERE tabs.browser_id = ?
           AND tabs.state = 'closing'
+          AND tabs.updated_at <= ?
           AND claims.state <> 'active'
         ORDER BY tabs.id`,
     )
-    .all(browserId);
+    .all(browserId, untouchedSince);
 
   const open = new Set(openDriverTabIds);
   const gone = stranded.filter((tab) => tab.driverTabId === null || !open.has(tab.driverTabId));

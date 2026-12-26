@@ -599,7 +599,7 @@ oddly.
 | `claim_id` | `uuid` → `claims.id`, null | Null on service-level rows, and on a request refused before any lease existed. |
 | `tab_id` | `uuid` → `tabs.id`, null | Which tab, where the operation had one. |
 | `session_id` | `text`, null | A copy of the lease's session identity, and **this is the one denormalisation in the schema that earns its place outright**: a refused request never becomes a lease, so without this column every refusal on the busiest rule in the service is anonymous. |
-| `adapter` | enum | Which door the call came in through: the tool surface over either transport, the command line, or work the service did on its own behalf inside somebody else's call. **That last one is not a background job** — with no long-lived process there is nothing running in the background — so a sweep is attributed to the call that performed it. This is the column that turns *"the same rules apply on every route"* from a claim into a query. |
+| `adapter` | enum | Which door the call came in through: the tool surface over either transport, the command line, or work the service did on its own behalf inside somebody else's call. **That last one is not a background job** — with no long-lived process there is nothing running in the background — so a sweep is attributed to the call that performed it. The one call made with no caller, a session looking for its own abandoned attached tabs (§2.4), is recorded this way too. This is the column that turns *"the same rules apply on every route"* from a claim into a query. |
 | `browser_id` | `text` → `browsers.id`, null | Which browser an operation ran against, where it had one. **Recorded on every evaluation specifically** (§3.10): what runs against the signed-in browser is not restricted, so it is recorded. A record, not a restriction — nothing refuses anything on the strength of this column. |
 | `detail` | JSON text | The rest, shaped per kind. One queryable stream: a column per kind would be a wide, mostly-empty table, and a table per kind would turn every read of the ledger into a fifteen-way union. |
 
@@ -1307,6 +1307,13 @@ Three things in that sentence are load-bearing and none is decoration:
   reconcile.
 - **In the same transaction.** The expiry and the answer are one atomic act. Split them and a caller
   can be told "no capacity" on the strength of leases the very same call has just decided are dead.
+
+**One call is made on nobody's behalf.** Capacity can wait for the next caller; a tab left in a
+person's own window should not. So a tool process that holds an attached browser's connection makes
+an arbitration call of its own every half minute, for as long as its session lasts: the same sweep,
+in the same transaction, and then the closes only that process can perform, since an attached tab is
+closed over the connection that opened it. A process holding no such connection does nothing, and no
+rule depends on the call being made.
 
 **So the three ways capacity comes back are unchanged; what changed is when anybody notices.**
 
@@ -3472,9 +3479,10 @@ taken and a setting is how a position quietly gets reversed:
   is a refusal, not a queue place.
 - **No per-lease tab allowance.** **Deleted rather than defaulted** (§2.3). A lease is one tab, so
   there is nothing for such a number to bound.
-- **No sweep interval.** There is no timer to schedule — reclamation happens on every arbitration call
-  (§2.4), so the only tunable that could exist is how often callers call, which is not this service's
-  to set.
+- **No sweep interval.** Reclamation happens on every arbitration call (§2.4), so the only tunable
+  that could exist is how often callers call, which is not this service's to set. The half-minute
+  call a process makes for its own attached tabs is a constant: nothing but a tab's stay in a
+  person's window depends on it.
 - **No browser count and no third-browser flag.** Exactly two, no exceptions, ever.
 - **No bind address and no port.** Nothing is served (§4).
 - **No variable permitting a network location for the store.** The refusal (§1.0) is about a guarantee
@@ -3889,7 +3897,7 @@ Each is a change rather than a clarification, and is listed so nobody reconciles
 | **File names derive their page slug from the page address** | Host and path, **query strings stripped**, safe characters, truncated, never interpreted as a path. **A file name leaks further than a database column does** — into logs, terminal screenshots and error messages (§1.7a) |
 | **A grant is one tab, and the per-claim tab allowance is deleted** | Capacity, grants and tabs are one integer; admission is one comparison; there is no reservation arithmetic. Need two tabs, claim twice (§2.3) |
 | **The store is one SQLite file reached with plain SQL** | No database server, no object-relational mapper, and the schema written in the language the database speaks (§1.0, §1.11) |
-| **There is no long-running process** | Spawned per session, exits with it. Nothing listens and nothing sweeps on a timer (§1.0a) |
+| **There is no long-running process** | Spawned per session, exits with it. Nothing sweeps on a timer except a session closing its own abandoned attached tabs (§1.0a, §2.4) |
 | **Reclamation is lazy and global** | Every arbitration call expires every lapsed lease and queue entry across the whole store, in the same transaction, before answering (§2.4) |
 | **The concurrency model is between operating-system processes** | Not connections in one process. Every rule lives in the database, and the transaction mode is a measured requirement rather than a preference (§1.0a) |
 | **Browsers are adopted, not owned** | Launched detached by whoever finds none running, attached to by everyone after, outliving every process. The launch race is arbitrated by the same transaction as claims (§1.2a) |

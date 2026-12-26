@@ -238,3 +238,56 @@ export function decideRelease(
     },
   };
 }
+
+/** The tabs this process's own connection holds, by the driver's name. */
+export interface ReclaimInput {
+  readonly held: readonly { readonly browserId: string; readonly driverTabId: string }[];
+}
+
+export interface ReclaimResult {
+  /** How many tabs were handed on to be closed, beyond what the sweep itself found. */
+  readonly closing: number;
+}
+
+/**
+ * Close what an ended lease left open in **this** process's connection.
+ *
+ * An attached tab can be closed only over the connection that opened it, so a
+ * lease another process's sweep ended leaves its row `closing` until the
+ * process holding the tab comes by. The runner has already swept by the time
+ * this runs; what is added is that second half, for the tabs named.
+ *
+ * It writes no ledger row when it finds nothing, for the reason the sweep
+ * writes none: a row every half minute would bury the decisions.
+ */
+export function decideReclaim(
+  scope: ArbitrationScope,
+  input: ReclaimInput,
+): ArbitrationOutcome<ReclaimResult> {
+  const { db, adapter, swept } = scope;
+  const scheduled = new Set(swept.orphanedTabs.map((tab) => tab.tabId));
+  const waiting = db.prepare(
+    `SELECT id AS tabId, claim_id AS claimId, browser_id AS browserId
+       FROM tabs
+      WHERE browser_id = @browserId AND driver_tab_id = @driverTabId AND state = 'closing'`,
+  );
+
+  let closing = 0;
+  for (const name of input.held) {
+    const tab = waiting.get(name) as OrphanedTab | undefined;
+    if (tab === undefined || scheduled.has(tab.tabId)) {
+      continue;
+    }
+    closing += 1;
+    scope.closeAfterCommit(tab);
+    append(db, {
+      kind: 'sweep',
+      outcome: 'allow',
+      adapter,
+      claimId: tab.claimId,
+      tabId: tab.tabId,
+      browserId: tab.browserId,
+    });
+  }
+  return { value: { closing } };
+}

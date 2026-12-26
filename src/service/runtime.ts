@@ -11,6 +11,7 @@ import type { BrowserDriver, BrowserSession } from '../browser/driver.ts';
 import {
   browserSessionProvider,
   type BrowserSessionProvider,
+  type BrowserSessionProviderOptions,
   type BrowserSessions,
 } from './browser-session.ts';
 import { serviceFor } from './bridge.ts';
@@ -79,6 +80,18 @@ export interface Runtime {
    * adding them there fails the build"*.
    */
   readonly session: BrowserSessionProvider;
+  /**
+   * Run the sweep on nobody's behalf, and close the ended tabs this process
+   * holds in an attached browser.
+   *
+   * Lapsed leases are otherwise noticed by the next call to arrive, which is
+   * soon enough for capacity and not for a tab in a person's own window. Only
+   * the process whose connection opened such a tab can close it, so each tool
+   * process asks for this now and then (`bin/broker-tool.ts`). It opens no
+   * connection: with none held there is nothing here to close, and it does
+   * nothing at all.
+   */
+  readonly reclaim: () => Promise<void>;
   /** Release the store. Safe to call more than once. */
   readonly close: () => void;
 }
@@ -113,6 +126,8 @@ export interface RuntimeOptions {
    * thing the assertion is not about.
    */
   readonly driver?: BrowserDriver;
+  /** The attached browser's opener, for the same callers {@link driver} is for. */
+  readonly attachedOpener?: BrowserSessionProviderOptions['attachedOpener'];
 }
 
 /**
@@ -177,7 +192,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     environment,
     artifacts,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
+    ...(options.attachedOpener === undefined ? {} : { attachedOpener: options.attachedOpener }),
   });
+
+  const isAttached = (browserId: string): boolean =>
+    environment.attachedBrowsers.includes(browserId);
 
   /**
    * Settle the stranded backlog, using the tab list this close already needs.
@@ -221,11 +240,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         return;
       }
       const pages = await session.listTabs();
+      const now = Date.now();
       settleStrandedTabs(
         store.db,
         browserId,
         pages.map((page) => page.driverTabId),
-        new Date().toISOString(),
+        new Date(now).toISOString(),
+        // An attached list is one connection's tabs, so a fresh row missing
+        // from it may be a page another process is about to close.
+        isAttached(browserId)
+          ? new Date(now - environment.leaseSeconds * 1000).toISOString()
+          : undefined,
       );
     } catch {
       // A backlog that did not drain is still reported by `doctor`, and the
@@ -254,7 +279,17 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // stays open for the life of the browser. Reclaiming capacity does not
     // depend on a browser; reclaiming the page does.
     closeTab: async (tab) => {
-      const session = await browsers.session(tab.browserId);
+      // An attached tab is closed over the connection that opened it or not at
+      // all. Without one here the row stays `closing` for the process that
+      // has it ({@link Runtime.reclaim}); acquiring a session would open a
+      // second connection in a person's browser only to be told the tab is
+      // not its own.
+      const session = isAttached(tab.browserId)
+        ? browsers.open(tab.browserId)
+        : await browsers.session(tab.browserId);
+      if (session === undefined) {
+        return;
+      }
       const opened = await resolveDriverTab(store.db, tab.tabId);
       if (opened === undefined) {
         // **A row with no driver name is settled here, not left behind.**
@@ -331,7 +366,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
         const outcome = await session.closeTab({ browser: tab.browserId, driverTabId: opened });
         if (outcome === 'closed') {
           recordTabClosed(store.db, tab.tabId, new Date().toISOString());
-        } else {
+        } else if (outcome !== 'refused' || !isAttached(tab.browserId)) {
+          // `refused` from an attached session names another process's tab,
+          // which is left for that process exactly as above.
           recordTabCloseFailed(store.db, tab.tabId, new Date().toISOString());
         }
       } catch {
@@ -351,6 +388,26 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     store,
     environment,
     session: browsers.session,
+    reclaim: async () => {
+      const sessions: [string, BrowserSession][] = [];
+      const held: { browserId: string; driverTabId: string }[] = [];
+      for (const browserId of environment.attachedBrowsers) {
+        const session = browsers.open(browserId);
+        if (session !== undefined) {
+          sessions.push([browserId, session]);
+          for (const { driverTabId } of await session.listTabs()) {
+            held.push({ browserId, driverTabId });
+          }
+        }
+      }
+      if (sessions.length === 0 || closed) {
+        return;
+      }
+      await broker.reclaim({ held });
+      for (const [browserId, session] of sessions) {
+        await drainStrandedTabs(browserId, session);
+      }
+    },
     close: () => {
       if (closed) {
         return;
