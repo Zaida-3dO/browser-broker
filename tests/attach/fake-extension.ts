@@ -22,6 +22,8 @@ export interface FakeExtensionOptions {
   unknownPolicy?: 'empty' | 'not-allowed';
   /** CDP method → canned result (the result field of the reply). */
   respondTo?: Record<string, unknown>;
+  /** The first tab id it gives out: a browser never reuses one, whichever connection asks. */
+  firstTabId?: number;
 }
 
 interface RecordedCall {
@@ -40,7 +42,7 @@ export class FakeExtension {
 
   private readonly _ws: WebSocketConnection;
   private _requestId = 0;
-  private _nextTabId = 100;
+  private _nextTabId: number;
   // Chromium gives a page's main frame the *same* id as its CDP target, and a
   // real client keys its frame sessions by that; the fake keeps the pairing
   // per tab so the two answers never drift apart.
@@ -51,6 +53,7 @@ export class FakeExtension {
   private constructor(ws: WebSocketConnection, opts: FakeExtensionOptions) {
     this._ws = ws;
     this._opts = opts;
+    this._nextTabId = opts.firstTabId ?? 100;
     this._ws.onMessage = (text) => this._onMessage(text);
   }
 

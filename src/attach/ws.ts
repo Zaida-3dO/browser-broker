@@ -62,7 +62,9 @@ export class WebSocketConnection {
     });
     this._socket.on('close', () => this._fireClose(''));
     this._socket.on('error', () => this._fireClose(''));
-    if (this._buffer.length > 0) this._drain();
+    // Not in this turn: the far end may have sent its first message together
+    // with the handshake, and nobody has had the chance to listen yet.
+    if (this._buffer.length > 0) setImmediate(() => this._drain());
   }
 
   get readyState(): 'open' | 'closing' | 'closed' {
@@ -307,11 +309,13 @@ export function rejectUpgrade(socket: import('node:stream').Duplex, status: numb
  * A client-side handshake that can carry headers the platform `WebSocket`
  * will not (an arbitrary `Origin`, a missing upgrade header, a bogus key) —
  * which is exactly what the refusal tests need. On anything other than a
- * 101 it throws, carrying the status code on the error.
+ * 101 it throws, carrying the status code on the error, and with `timeoutMs`
+ * an endpoint that accepts and never answers is a failure too.
  */
 export function connectWebSocket(
   url: string,
   headers: Record<string, string> = {},
+  timeoutMs?: number,
 ): Promise<WebSocketConnection> {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
@@ -327,6 +331,12 @@ export function connectWebSocket(
       reject(error);
     };
     socket.on('error', (error) => fail(error));
+    socket.on('close', () => fail(new Error('the connection closed before its handshake')));
+    if (timeoutMs !== undefined) {
+      const timer = setTimeout(() => fail(new Error('the handshake timed out')), timeoutMs);
+      socket.once('close', () => clearTimeout(timer));
+      timer.unref();
+    }
     socket.once('connect', () => {
       const overridesHost = Object.keys(headers).some((name) => name.toLowerCase() === 'host');
       const lines = [

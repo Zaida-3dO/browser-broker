@@ -147,9 +147,12 @@ test('an attached browser is opened by the opener, and the driver is never asked
     assert.equal(options.browser, 'chrome');
     assert.equal(options.extensionId, 'abcdefghijklmnopqrstuvwxyz012345');
     assert.equal(options.token, 'a-token-never-logged');
-    // The group title is the configured name: true of every lease against
-    // this browser, and carrying nothing any caller sent.
-    assert.equal(options.clientName, 'chrome');
+    // One neutral title for the one group everybody's tabs sit in, carrying
+    // nothing any caller sent (§13s).
+    assert.equal(options.clientName, 'Agents');
+    // A process that has not said it lives as long as a chat may use another's
+    // connection and may not offer its own.
+    assert.equal(options.host?.mayHost, false);
     // The configured binary rides through to the opener — it is what the
     // open path runs on the connect URL, the only thing that can carry the
     // relay's random endpoint to the extension. Without this line the

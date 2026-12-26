@@ -108,6 +108,9 @@ test('every table this design has is created, and nothing else', async () => {
       // lease, performed or refused (§3.5's "Visible" promise). It is not in
       // §1's original list because the attached kind postdates it.
       'attached_actions',
+      // Step fifteen's row per attached browser: which process holds the
+      // extension connection the others join (§13s).
+      'attached_hosts',
       'browsers',
       'captures',
       'claim_arrival',

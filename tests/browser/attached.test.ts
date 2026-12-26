@@ -366,6 +366,7 @@ test('the not-connected wait is seconds with a token and the relay default witho
     const bridge: AttachedBridge = {
       cdpEndpoint: 'ws://127.0.0.1:1/cdp/x',
       extensionEndpoint: 'ws://127.0.0.1:1/extension/x',
+      joined: false,
       connectUrl: () => 'chrome-extension://x/connect.html',
       extensionConnected: () => false,
       extensionProtocolVersion: () => undefined,

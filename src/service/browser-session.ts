@@ -12,9 +12,10 @@ import type { BrowserDriver, BrowserId, BrowserSession } from '../browser/driver
 import { browserIsRunning, kindOfConfigured, modeFor, RealBrowserDriver } from '../browser/real.ts';
 import type { ArtifactStore } from '../artifacts/store.ts';
 import { actSiteSourceOf } from '../config/act-sites.ts';
-import type { Environment } from '../config/environment.ts';
+import { DEFAULT_ATTACHED_GROUP_TITLE, type Environment } from '../config/environment.ts';
 import { StartupRefusal } from '../errors.ts';
 import type { StoreHandle } from '../store/open.ts';
+import { attachedHostRecord } from './attached-host.ts';
 import type { BrowserLiveness } from './operations/status.ts';
 
 /**
@@ -137,6 +138,12 @@ export interface BrowserSessionProviderOptions {
    * deciding the fate of a browser it does not own.
    */
   readonly attachedOpener?: (options: AttachedSessionOptions) => Promise<BrowserSession>;
+  /**
+   * Whether this process may hold an attached browser's connection for the
+   * others (`HostRecord.mayHost`). A process that lives as long as a chat may;
+   * one that runs a single command may not. Defaults to not.
+   */
+  readonly hostsAttached?: boolean;
   /**
    * Where `act` and `read` write the artefacts they hand back paths to.
    *
@@ -596,7 +603,8 @@ async function acquireAttached(
   const open = options.attachedOpener ?? openAttachedSession;
   return open({
     browser,
-    clientName: browser,
+    clientName: options.environment.attachedGroupTitle ?? DEFAULT_ATTACHED_GROUP_TITLE,
+    host: attachedHostRecord(options.store, browser, options.hostsAttached ?? false),
     extensionId,
     ...(token === undefined ? {} : { token }),
     ...(browserPath === undefined ? {} : { browserPath }),

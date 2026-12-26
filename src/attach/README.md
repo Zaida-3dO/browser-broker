@@ -20,8 +20,8 @@ session ──connect()──▶ bridge ──cdpEndpoint──▶ chromium.conn
 import { connect, type AttachedBridge } from '../attach/session.ts';
 
 const bridge = await connect({
-  // Shown in the tab group's title; comes from the claim's purpose.
-  clientName: 'read the dashboard',
+  // The tab group's title, from BROKER_ATTACHED_GROUP_TITLE.
+  clientName: 'Agents',
   // The extension's store id — checked as the Origin of its connection.
   // Set it from configuration (`BROKER_ATTACHED_EXTENSION_ID`) to the id
   // Chrome shows for the attach extension; the value below is a
@@ -32,8 +32,19 @@ const bridge = await connect({
   token: process.env.BROKER_ATTACHED_TOKEN,
   // Never foreground his tabs (default true).
   background: true,
+  // Where broker processes agree on whose connection they all use. Leave it
+  // out for a connection, and a tab group, of this bridge's own.
+  host,
 });
 ```
+
+**With `host`, one bridge on the machine holds the extension's connection and the
+others join it.** `connect()` reads the record, joins the process it names, and
+becomes the holder itself when that process does not answer; `HostRecord` says what
+the store has to provide. Everything below reads the same either way: a joined
+bridge has its own mirror, its own CDP endpoint and its own events, all of them
+about the tabs it created and no others. The holder closing, or its extension
+going, is `extensionDisconnected` to everyone.
 
 `connect()` **starts the listener and resolves**; it does not wait for the
 extension. That is deliberate: the service needs to be able to answer "is he
@@ -46,6 +57,7 @@ only for the life of an attached lease.
 | --- | --- | --- |
 | `cdpEndpoint` | `string` | `ws://127.0.0.1:<port>/cdp/<uuid>` — hand to `chromium.connectOverCDP`. One client at a time; a second is refused. |
 | `extensionEndpoint` | `string` | the mirror of the above for the extension; also embedded in the connect URL. |
+| `joined` | `boolean` | whether this bridge uses another process's connection. Then there is no connect page to open. |
 | `connectUrl()` | `string` | the extension's connect URL for this bridge, token included when one is set. The URL is never logged. |
 | `extensionConnected()` | `boolean` | whether the extension's WebSocket is up **right now**; never does I/O. |
 | `extensionProtocolVersion()` | `number \| undefined` | what the extension reported when it initialized, or `undefined` if it hasn't connected yet. The doctor names mismatches against {@link RELAY_PROTOCOL_VERSION}. |
@@ -87,6 +99,11 @@ nothing downstream can observe a half-connection.
   CDP path demands none, because its only client is a local automation process
   and a browser always reports one. A second CDP client is refused while one is
   connected. A CDP client is refused while no extension is connected.
+- Accepts other broker processes on a third path, also only without an Origin and
+  only while this bridge holds a connection of its own that has not ended. Such a
+  process may create tabs, and close, attach to and command the tabs it created;
+  a command about any other tab, or one that writes cookies or storage, is
+  refused before the extension hears of it. Its tabs close when it leaves.
 - Answers `Browser.getVersion` and `Browser.setDownloadBehavior` itself; every
   other command goes to the extension. The extension refuses a handful of
   handshake commands ("Not allowed", `Browser.grantPermissions`); those come back
@@ -103,7 +120,8 @@ nothing downstream can observe a half-connection.
 | --- | --- |
 | `session.ts` | the contract above: `connect`, events, the ownership mirror surface. |
 | `cdp-relay.ts` | the HTTP/WebSocket relay, adapted from Playwright's `CDPRelayServer` with Origin/Host checks added (see `NOTICE`). |
+| `shared-extension.ts` | who owns which tab when several processes use one connection, and so what each may send and is shown. |
 | `cdp-relay-v2.ts`, `browser-model.ts` | the extension protocol (V2) and its tab/target model, from the same source. |
-| `ws.ts` | a minimal RFC 6455 WebSocket (server and test-side client) over a plain TCP socket, because the package keeps `ws` out of its dependency set. |
+| `ws.ts` | a minimal RFC 6455 WebSocket (server and client) over a plain TCP socket, because the package keeps `ws` out of its dependency set. |
 | `connect-launcher.ts` | opening the connect page in the configured browser binary. |
 | `errors.ts` | `AttachedError` and the rule names. |

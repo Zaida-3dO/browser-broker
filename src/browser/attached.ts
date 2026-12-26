@@ -88,7 +88,7 @@ import {
 } from '../attach/gate.ts';
 import type { ActSiteSource } from '../config/act-sites.ts';
 import { connect } from '../attach/session.ts';
-import type { AttachedBridge } from '../attach/session.ts';
+import type { AttachedBridge, HostRecord } from '../attach/session.ts';
 import { openConnectPage } from '../attach/connect-launcher.ts';
 import type { ConnectPageRequest } from '../attach/connect-launcher.ts';
 import { AttachedError } from '../attach/errors.ts';
@@ -422,8 +422,13 @@ function tabIdOf(handleId: string): number | undefined {
 export interface AttachedSessionOptions {
   /** The configured name this session serves (`BROKER_ATTACHED_BROWSERS`' entry). */
   readonly browser: BrowserId;
-  /** The tab group's title — the claim's purpose, never the caller's key. */
+  /** The tab group's title, from `BROKER_ATTACHED_GROUP_TITLE`. */
   readonly clientName: string;
+  /**
+   * How processes find the one that holds the extension's connection. Absent,
+   * this session has a connection, and so a tab group, of its own.
+   */
+  readonly host?: HostRecord;
   /** The extension's store id, from `BROKER_ATTACHED_EXTENSION_ID`. */
   readonly extensionId: string;
   /** From `BROKER_ATTACHED_TOKEN`. Passed through the bridge; never logged. */
@@ -616,7 +621,13 @@ export async function openAttachedSession(
     extensionId: options.extensionId,
     ...(options.token === undefined ? {} : { token: options.token }),
     ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.host === undefined ? {} : { host: options.host }),
   });
+  // Another process holds the extension's connection and showed it its connect
+  // page. A second page would make a second connection, and a second group.
+  if (bridge.joined) {
+    return await attachOverBridge(bridge, options);
+  }
   // ── A configured path that will not spawn is `no_binary`, not a long wait ──
   //
   // The before-bind check only knows a path is **absent**. A path that names
@@ -2474,7 +2485,7 @@ export class AttachedBrowserSession implements BrowserSession {
   #foreignRefusal(): AttachedError {
     return new AttachedError(
       'attached.foreign_tab',
-      'That handle is not a tab of this attached connection. The bridge reports only tabs its extension reported — a tab outside them is not hidden here, it is absent, and nothing runs against it.',
+      'That handle is not a tab of this attached connection. The bridge reports only tabs its extension reported — a tab outside them is not hidden here, it is absent, and nothing runs against it. If this lease had a tab that worked, the connection that opened it has ended and the tab closed with it: release this lease and claim again.',
     );
   }
 

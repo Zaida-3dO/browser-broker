@@ -3150,6 +3150,72 @@ row) was never seen on a page that could be examined. With asking in place each 
 approvable step, remembered for the claim, and plural and gerund labels ("Orders", "Trading") are
 not marked as money.
 
+## 13s. One extension connection for the machine, and tabs that go when their lease does (2026-12-26)
+
+**The need:** the extension makes one tab group per connection, and every caller has a broker
+process of its own. A connection each would be a group each in a person's tab strip, and a tab whose
+caller forgot to release it would stay until that caller's process ends.
+
+**The decision, sharing:**
+
+1. One process on the machine holds the extension's connection, and the others use it. What crosses
+   between processes is **the extension's own protocol**, four commands and five events that each
+   name a tab, and not CDP: every process keeps its own model, its own ownership mirror, its own
+   Playwright client and its own CDP door, so no session, target or message id is ever translated. A
+   process that joins sees a socket that speaks as the extension does
+   (`src/attach/shared-extension.ts`).
+2. **Isolation is per process**, and the holder is what provides it. A command naming a tab its
+   sender did not create is refused before it reaches the extension, an event goes to its tab's
+   owner or to nobody, and a popup belongs to the tab that opened it. The refusal of cookie and
+   storage writes is asked again at this door.
+3. **Processes find the holder through the store** (`attached_hosts`, schema step fifteen): a
+   loopback address with an unguessable path, on a third door that is neither the extension's nor
+   the CDP client's. The row is tried, never trusted. A process that cannot join what it names
+   writes itself there, comparing and swapping in one immediate transaction, so of several that find
+   the same dead row exactly one becomes the holder and the rest join it.
+4. **Only a process that lives as long as a caller may hold it.** A command-line call joins a holder
+   that is there and otherwise connects for itself alone, because it is about to exit and would take
+   every tab with it.
+5. **When the holder ends, everybody's tabs close**, as the extension closes the tabs of a
+   connection that has gone. A call in flight in another process ends at once with
+   `attached.connection_lost`; the next call on that lease is `attached.foreign_tab`; both say to
+   release and claim again. That next call has already taken over the connection or joined whoever
+   did.
+6. The group's title is `BROKER_ATTACHED_GROUP_TITLE`, `Agents` unless set.
+
+**The decision, abandoned tabs:** an attached tab can be closed only by the process that opened it.
+So a tool process holding attached tabs runs the ordinary sweep every half minute and closes the
+ended ones that are its own (`SCHEMA.md` §2.4), and a sweep that finds another process's tab leaves
+it to that process instead of opening a connection to be told the tab is not there.
+
+**What this costs, plainly:**
+
+- A person ending the holder's session ends every other caller's attached tabs. Moving a live
+  connection to another process is not something the extension offers.
+- Every shared tab's traffic passes through the holder's event loop. A holder that is alive and
+  stuck stalls the others' calls up to their own bounds; one that does not answer a join within
+  three seconds is taken for gone, and there are two groups until it ends.
+- A tab that appears in the group with nothing naming its opener, once processes share, is given to
+  nobody. It stays until the connection ends. Guessing an owner could show one caller another's
+  page.
+- Whoever can read the store file can join. A joined process can open tabs in the person's browser
+  and see none of the others', and the account that can read the store can already start a broker.
+
+**Considered and not built:**
+
+- **One CDP client list on the shared relay.** Several Playwright clients on one model means
+  translating message ids, session ids and target events for each, and any miss shows one caller
+  another's page. Nothing above the extension protocol needs to know the connection is shared.
+- **A process of its own to hold the connection.** It would outlive its callers, which is a daemon
+  to install, find and stop, for the one benefit of surviving a holder's exit.
+- **`browsers.endpoint` for the address.** `status` and `doctor` read an attached row as a browser
+  this service has no address for, and that stays true.
+
+**Going back to a build from before step fifteen:** such a build refuses a store it does not know
+(§7.2 `startup.schema_stepped`). With every broker process stopped, `DROP TABLE attached_hosts;` and
+`PRAGMA user_version = 14;` on the store file is the whole of it: the step adds one table and
+touches no other row.
+
 ## 14. Still open
 
 Closed items keep their place here as struck-through pointers rather than being deleted, because

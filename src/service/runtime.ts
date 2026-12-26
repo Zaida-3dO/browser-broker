@@ -191,6 +191,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     store,
     environment,
     artifacts,
+    // The command line serves one command and exits.
+    hostsAttached: options.adapter !== 'cli',
     ...(options.driver === undefined ? {} : { driver: options.driver }),
     ...(options.attachedOpener === undefined ? {} : { attachedOpener: options.attachedOpener }),
   });

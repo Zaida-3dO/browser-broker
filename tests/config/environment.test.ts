@@ -127,8 +127,9 @@ test('every variable this build declares is the set below, and no other', () => 
   // a deliberate edit here rather than a silent widening.
   assert.deepEqual([...DECLARED_VARIABLES].sort(), [
     'BROKER_ARTIFACTS_ROOT',
-    // The attached five (§13n, S2): the list defaults to off, the tab cap
-    // defaults to 3, and the two tokens have no default at all. Their
+    // The attached six (§13n, S2, §13s): the list defaults to off, the tab
+    // cap defaults to 3, the group title to one neutral word, and the two
+    // tokens have no default at all. Their
     // refusals are tested in `browsers.test.ts`; the act-site list's shape
     // refusals below.
     'BROKER_ATTACHED_ACT_SITES',
@@ -138,6 +139,7 @@ test('every variable this build declares is the set below, and no other', () => 
     'BROKER_ATTACHED_ACT_SITES_FILE',
     'BROKER_ATTACHED_BROWSERS',
     'BROKER_ATTACHED_EXTENSION_ID',
+    'BROKER_ATTACHED_GROUP_TITLE',
     'BROKER_ATTACHED_TABS',
     'BROKER_ATTACHED_TOKEN',
     'BROKER_DB',

@@ -36,15 +36,24 @@
 //   - once the extension has disconnected, the bridge is over: further
 //     extension connections are refused, and a fresh lease needs a fresh
 //     `connect()`. "Not connected" must be a refusal the service can hear,
-//     not a half-open socket it has to discover by trying.
+//     not a half-open socket it has to discover by trying;
+//   - a third door lets other broker processes on this machine use the same
+//     extension connection (`./shared-extension.ts`), each with a relay and a
+//     Playwright client of its own.
 
 import http from 'node:http';
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 
-import { WebSocketConnection, completeServerHandshake, rejectUpgrade } from './ws.ts';
+import {
+  WebSocketConnection,
+  completeServerHandshake,
+  connectWebSocket,
+  rejectUpgrade,
+} from './ws.ts';
 import { ExtensionProtocolV2, Deferred, RELAY_PROTOCOL_VERSION } from './cdp-relay-v2.ts';
+import { SharedExtension, STATE_WRITING_METHODS, type Party } from './shared-extension.ts';
 import { AttachedError } from './errors.ts';
 import { buildConnectUrl, openConnectPage } from './connect-launcher.ts';
 import type { ExtensionTab } from './browser-model.ts';
@@ -69,6 +78,8 @@ export interface RelayEventListeners {
   tabsChanged: (tabs: readonly ExtensionTab[]) => void;
   debuggerDetached: (detail: DebuggerDetachedDetail) => void;
   debuggerReattached: (detail: { tabId: number }) => void;
+  /** Nobody can join this relay's connection from here on. Sent at most once. */
+  sharingEnded: () => void;
 }
 
 export interface DebuggerDetachedDetail {
@@ -77,31 +88,6 @@ export interface DebuggerDetachedDetail {
 }
 
 type RelayListener = (...args: unknown[]) => void;
-
-/**
- * CDP methods that **change browsing state the person owns**, refused by name
- * at the relay (§7.1 `attached.no_cookie_write`, §13n).
- *
- * The relay forwards every method it is not told otherwise about, and the
- * session-layer read-only rule sits above it — so the one door closing these
- * is this one, and it closes them for **every** client of the port, whatever
- * it framed. A cookie jar is browsing state in the strongest sense: it is
- * who he is signed in as, on pages this service was pointed at to *look* at.
- * Reads — `Network.getCookies` and friends — are not on this list: the read
- * promise was never a promise not to see.
- *
- * Matched as this fixed set, never as a denylist grown from anything real;
- * the names are Chrome's own protocol, not anybody's site.
- */
-const STATE_WRITING_METHODS: ReadonlySet<string> = new Set([
-  'Network.setCookie',
-  'Network.setCookies',
-  'Network.deleteCookies',
-  'Network.clearBrowserCookies',
-  'Storage.setCookies',
-  'Storage.clearCookies',
-  'Storage.clearDataForOrigin',
-]);
 
 /**
  * The one debugger command {@link AttachedRelay.readInTab} lets through, and
@@ -116,11 +102,13 @@ const TAB_READ_FORBIDDEN_PARAMS: readonly string[] = ['includeCommandLineAPI', '
  * the life of the bridge, speaking CDP on one uuid path and the extension's
  * protocol on another — **different uuids**, because only the extension's
  * path travels in the connect URL and nothing that travels should be a key
- * to both doors.
+ * to both doors. The third path is other broker processes' way in to the same
+ * extension connection, and is a third uuid for the same reason.
  */
 export class AttachedRelay {
   readonly cdpPath: string;
   readonly extensionPath: string;
+  readonly sharePath: string;
 
   private readonly _extensionId: string;
   private readonly _clientName: string;
@@ -139,6 +127,12 @@ export class AttachedRelay {
   private _extensionClosed = false;
   private _closed = false;
   private readonly _handler: ExtensionProtocolV2;
+  private readonly _own: Party;
+  private readonly _shared: SharedExtension;
+  private readonly _guestSockets = new Set<WebSocketConnection>();
+  /** Whether the connection this relay uses is another process's. */
+  private _joined = false;
+  private _sharingEnded = false;
 
   constructor(options: RelayOptions) {
     this._extensionId = options.extensionId;
@@ -148,11 +142,18 @@ export class AttachedRelay {
     this._background = options.background ?? true;
     this._log = options.log ?? (() => {});
 
-    const sendCommand = (method: string, params: unknown[]): Promise<unknown> => {
+    const sendCommand = async (method: string, params: unknown[]): Promise<unknown> => {
       if (!this._extensionConnection) throw new Error('Extension not connected');
-      return this._extensionConnection.send(method, params);
+      return await this._extensionConnection.send(method, params);
     };
-    this._handler = new ExtensionProtocolV2(sendCommand, this._background);
+    this._own = {
+      deliver: (method, params) => this._handler.handleExtensionEvent(method, params),
+    };
+    this._shared = new SharedExtension(this._own, sendCommand, this._log);
+    this._handler = new ExtensionProtocolV2(
+      (method, params) => this._shared.send(this._own, method, params),
+      this._background,
+    );
     this._handler.model.onTabsChanged = () => {
       this._emit('tabsChanged', this.tabs());
     };
@@ -170,6 +171,7 @@ export class AttachedRelay {
     // Each door is reachable only through its own unguessable path.
     this.cdpPath = `/cdp/${crypto.randomUUID()}`;
     this.extensionPath = `/extension/${crypto.randomUUID()}`;
+    this.sharePath = `/share/${crypto.randomUUID()}`;
     // The rejection this carries may land with nobody waiting on it (the
     // extension never arrives, and nobody called waitForExtension).
     void this._extensionConnectionPromise.promise.catch(() => {
@@ -216,6 +218,35 @@ export class AttachedRelay {
 
   get extensionEndpoint(): string {
     return `${this._host}${this.extensionPath}`;
+  }
+
+  /** Where another broker process joins this connection. As secret as the CDP endpoint. */
+  get shareEndpoint(): string {
+    return `${this._host}${this.sharePath}`;
+  }
+
+  get joined(): boolean {
+    return this._joined;
+  }
+
+  /**
+   * Use another process's extension connection instead of waiting for one of
+   * our own. Answers `false` when nothing usable is at that address: the
+   * process has ended, its extension has gone, or it does not answer.
+   */
+  async joinHost(shareEndpoint: string, timeoutMs: number): Promise<boolean> {
+    let socket: WebSocketConnection;
+    try {
+      socket = await connectWebSocket(shareEndpoint, {}, timeoutMs);
+    } catch (error) {
+      this._log(`could not join the shared connection: ${(error as Error).message}`);
+      return false;
+    }
+    // The far end speaks the extension's own protocol, so from here this is an
+    // extension connection like any other.
+    this._joined = true;
+    this._handleExtensionConnection(socket);
+    return true;
   }
 
   /** The extension's connect URL for this bridge, token included when set. */
@@ -325,6 +356,15 @@ export class AttachedRelay {
     return () => set?.delete(listener as RelayListener);
   }
 
+  /** Turn every guest away and say, once, that nobody may join any more. */
+  private _endSharing(reason: string): void {
+    if (this._sharingEnded) return;
+    this._sharingEnded = true;
+    for (const socket of this._guestSockets) socket.close(1000, reason);
+    this._guestSockets.clear();
+    this._emit('sharingEnded');
+  }
+
   private _emit<K extends keyof RelayEventListeners>(
     event: K,
     ...args: Parameters<RelayEventListeners[K]>
@@ -391,7 +431,10 @@ export class AttachedRelay {
     const pathname = new URL(`http://localhost${request.url ?? '/'}`).pathname;
     const isCdp = pathname === this.cdpPath;
     const isExtension = pathname === this.extensionPath;
-    if (!isCdp && !isExtension) {
+    // A connection that is borrowed or over is not one to share: to a process
+    // holding this address that is the same as nobody being here.
+    const isShare = pathname === this.sharePath && !this._joined && !this._sharingEnded;
+    if (!isCdp && !isExtension && !isShare) {
       this._log('upgrade refused: path');
       rejectUpgrade(socket, 404);
       return;
@@ -413,23 +456,24 @@ export class AttachedRelay {
       rejectUpgrade(socket, 403);
       return;
     }
-    if (isCdp && request.headers.origin !== undefined) {
+    if (!isExtension && request.headers.origin !== undefined) {
       // The mirror of that rule, and the same door asked from the other
-      // side: the extension door admits exactly one Origin, this one admits
+      // side: the extension door admits exactly one Origin, these two admit
       // **none**. A browser tags every WebSocket upgrade with its page's
-      // Origin, and a browser is never the client this path serves — its
-      // only client is a local automation process, which sends no Origin
+      // Origin, and a browser is never the client either path serves —
+      // that is always a local automation process, which sends no Origin
       // header. So an upgrade for this path that reports an Origin is a
       // page that somehow holds this path's address, and answering it would
       // hand that page the whole debugger surface. Refused unread: which
       // Origin it claimed changes nothing.
-      this._log('upgrade refused: Origin on the CDP path');
+      this._log('upgrade refused: Origin on a path no browser is served on');
       rejectUpgrade(socket, 403);
       return;
     }
     const connection = completeServerHandshake(request, socket, head);
     if (!connection) return;
     if (isCdp) this._handlePlaywrightConnection(connection);
+    else if (isShare) this._handleGuestConnection(connection);
     else this._handleExtensionConnection(connection);
   }
 
@@ -517,6 +561,41 @@ export class AttachedRelay {
     this._cdpConnection.send(JSON.stringify(message));
   }
 
+  // ─── other broker processes ───────────────────────────────────────────
+
+  /**
+   * Be the extension to another process: its commands in, its tabs' events
+   * out, in the extension's own framing. It may arrive before the extension
+   * has, and then waits for the same handshake this process waits for.
+   */
+  private _handleGuestConnection(ws: WebSocketConnection): void {
+    const guest: Party = {
+      deliver: (method, params) => ws.send(JSON.stringify({ method, params })),
+    };
+    this._guestSockets.add(ws);
+    ws.onMessage = (text) => {
+      let request: { id?: number; method?: string; params?: unknown[] };
+      try {
+        request = JSON.parse(text) as typeof request;
+      } catch {
+        ws.close(1000, 'malformed JSON');
+        return;
+      }
+      const { id, method = '', params } = request;
+      this._shared.send(guest, method, params ?? []).then(
+        (result) => ws.send(JSON.stringify({ id, result })),
+        (error: unknown) => ws.send(JSON.stringify({ id, error: (error as Error).message })),
+      );
+    };
+    ws.onClose = () => {
+      this._guestSockets.delete(ws);
+      this._shared.leave(guest);
+      this._log('a process left the shared connection');
+    };
+    this._shared.join(guest);
+    this._log('a process joined the shared connection');
+  }
+
   // ─── extension side ───────────────────────────────────────────────────
 
   private _handleExtensionConnection(ws: WebSocketConnection): void {
@@ -539,16 +618,17 @@ export class AttachedRelay {
       this._extensionClosed = true;
       this._handler.onExtensionDisconnect(reason);
       this._closeCDPConnection(`Extension disconnected: ${reason}`);
+      this._endSharing(`Extension disconnected: ${reason}`);
       this._emit('extensionDisconnected', reason);
     };
-    this._extensionConnection.onmessage = (method, params) =>
-      this._handler.handleExtensionEvent(method, params);
+    this._extensionConnection.onmessage = (method, params) => this._shared.onEvent(method, params);
     this._extensionConnectionPromise.resolve();
     this._emit('extensionConnected');
     this._log('extension connected');
   }
 
   private _closeConnections(reason: string): void {
+    this._endSharing(reason);
     this._closeCDPConnection(reason);
     this._closeExtensionConnection(reason);
   }

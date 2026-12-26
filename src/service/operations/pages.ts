@@ -51,6 +51,7 @@ import { applyReadWindow, type WindowedText } from '../snapshot-window.ts';
 import { recordTabOpened, reserveTab } from '../tabs.ts';
 import type { PendingSeeds } from '../pending-seeds.ts';
 import { seedRecord } from '../storage-seed.ts';
+import { AttachedError } from '../../attach/errors.ts';
 import { BrokerError } from '../../errors.ts';
 // Not the environment module's *reading* — the single declared default for the
 // download ceiling, shared so the handler's fallback and the declaration's
@@ -566,6 +567,29 @@ interface ScheduledWork {
 }
 
 /**
+ * What to say when an attached browser's connection ended while a verb was
+ * using it.
+ *
+ * The connection may be another broker process's (§13s), so it can end because
+ * a chat this caller has never heard of closed. The library reports that as a
+ * closed page, and a caller told its page closed looks for a page to reopen.
+ * What ended is the tab, with its connection, and only a new lease has a new
+ * one.
+ */
+function endedUnderneath(
+  scope: ArbitrationScope,
+  session: BrowserSession | undefined,
+  browserId: string,
+): AttachedError | undefined {
+  if (session === undefined || session.isConnected()) return undefined;
+  if (browserKind(scope, browserId) !== 'attached') return undefined;
+  return new AttachedError(
+    'attached.connection_lost',
+    "The connection to the attached browser ended during this call, and this lease's tab closed with it. Whether the call took effect first is not known. Release this lease and claim again.",
+  );
+}
+
+/**
  * Schedule one piece of browser work, if the caller brought a browser.
  *
  * **Returns the fact alongside the work, because this is the only place that
@@ -662,14 +686,16 @@ function afterCommitWork(
   return {
     afterCommit: [
       async () => {
+        let session: BrowserSession | undefined;
         try {
-          const session = await source(tab.browserId);
+          session = await source(tab.browserId);
           await work(session, await pageFor(scope, session, tab, input, claimId));
           // **Last, deliberately.** Anything above this that throws leaves the
           // flag false, which is what makes a browser failing mid-operation
           // report as the page not having been driven rather than as success.
           driven = true;
-        } catch (error) {
+        } catch (caught) {
+          const error = endedUnderneath(scope, session, tab.browserId) ?? caught;
           // Recorded, then **rethrown unchanged**. The runner's swallow is
           // what keeps a committed decision from being unmade by a browser
           // that will not answer, and catching here without rethrowing would

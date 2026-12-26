@@ -546,6 +546,19 @@ const DECLARATIONS = [
   },
   {
     /**
+     * The title of the one tab group every process's tabs sit in (§13s).
+     *
+     * Configuration and not a claim's words, for two reasons: the group is
+     * everybody's, so no one lease could name it, and it is drawn on the tab
+     * strip of a person's own browser, where a caller's purpose has no
+     * business being. Default: {@link DEFAULT_ATTACHED_GROUP_TITLE}.
+     */
+    key: 'BROKER_ATTACHED_GROUP_TITLE',
+    kind: 'token',
+    unit: 'the attached tab group title',
+  },
+  {
+    /**
      * The sites an attached browser may be **acted on** (§3.5 of the attach
      * safety plan): exact hosts or `*.`-prefixed wildcard domains.
      *
@@ -621,6 +634,9 @@ const DECLARATIONS = [
     unit: 'the owner-grant signing secret',
   },
 ] as const satisfies readonly Declaration[];
+
+/** What the shared tab group is called when nothing is configured. */
+export const DEFAULT_ATTACHED_GROUP_TITLE = 'Agents';
 
 /** Every variable this build declares. Row #9's walk test reads this. */
 export const DECLARED_VARIABLES: readonly string[] = DECLARATIONS.map((d) => d.key);
@@ -773,6 +789,11 @@ export interface Environment {
    * field keeps that rule; nothing may format it into a message.
    */
   readonly attachedToken: string | undefined;
+  /**
+   * The title of the one tab group agents' tabs sit in (§13s), or absent when
+   * unset, which is {@link DEFAULT_ATTACHED_GROUP_TITLE} where it is used.
+   */
+  readonly attachedGroupTitle?: string;
   /**
    * The sites an attached lease may be acted on (exact hosts or `*.`
    * wildcards), or **empty — empty is the whole acting capability off**, and
@@ -1548,6 +1569,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
   const attachedTabs = getNumber('BROKER_ATTACHED_TABS');
   const attachedExtensionId = getOptionalToken('BROKER_ATTACHED_EXTENSION_ID');
   const attachedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
+  const attachedGroupTitle = getOptionalToken('BROKER_ATTACHED_GROUP_TITLE');
   const attachedActSites = getList('BROKER_ATTACHED_ACT_SITES');
   const attachedActSitesFile = getOptional('BROKER_ATTACHED_ACT_SITES_FILE');
   const ownerGrantSecret = getOptionalToken('BROKER_OWNER_GRANT_SECRET');
@@ -1671,6 +1693,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     attachedTabs,
     attachedExtensionId,
     attachedToken,
+    ...(attachedGroupTitle === undefined ? {} : { attachedGroupTitle }),
     attachedActSites,
     ...(attachedActSitesFile === undefined ? {} : { attachedActSitesFile }),
     ownerGrantSecret,
