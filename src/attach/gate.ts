@@ -405,7 +405,7 @@ export function decide(input: GateInput): GateDecision {
   if (!siteListed(siteHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `This site is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused here; the site stays readable.`,
+      `This site (${namedHost(siteHost)}) is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused here; the site stays readable.`,
     );
   }
   if (input.stage === 'fence') return { decision: 'allow' };
@@ -420,7 +420,7 @@ export function decide(input: GateInput): GateDecision {
   if (control?.frameHost !== undefined && !siteListed(control.frameHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `This control lives in a frame from a site that is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused; the page stays readable.`,
+      `This control lives in a frame from ${namedHost(control.frameHost)}, inside the page on ${namedHost(siteHost)}. The frame's site is not in ${ACT_SITE_SOURCES}, so "${verb}" is refused; the page stays readable.`,
     );
   }
   if (control?.tag === 'iframe') {
@@ -767,13 +767,13 @@ export function decideDownload(input: DownloadGateInput): GateDecision {
   if (!siteListed(pageHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `This site is not in ${ACT_SITE_SOURCES}, so "download" is refused here; the site stays readable.`,
+      `This site (${namedHost(pageHost)}) is not in ${ACT_SITE_SOURCES}, so "download" is refused here; the site stays readable.`,
     );
   }
   if (!siteListed(fileHost, actSites)) {
     return refusal(
       'attached.act_site_off_list',
-      `The file is on a site that is not in ${ACT_SITE_SOURCES}, so "download" is refused; a listed page may not fetch an unlisted site's file with the page's credentials.`,
+      `The file is on ${namedHost(fileHost)}, reached from the page on ${namedHost(pageHost)}. The file's site is not in ${ACT_SITE_SOURCES}, so "download" is refused; a listed page may not fetch an unlisted site's file with the page's credentials.`,
     );
   }
   return { decision: 'allow' };
@@ -1032,6 +1032,15 @@ function siteListed(siteHost: string, actSites: readonly string[]): boolean {
     }
   }
   return false;
+}
+
+/**
+ * A host as an off-list refusal names it: quoted, in the lower-case spelling
+ * the list compares, so the caller can ask for exactly that entry. A blank
+ * page, or a frame with no address of its own, has no host to add.
+ */
+function namedHost(host: string): string {
+  return host === '' ? 'a page with no site of its own' : `"${host.toLowerCase()}"`;
 }
 
 /** The forbidden field kinds, as the refusal names them. */

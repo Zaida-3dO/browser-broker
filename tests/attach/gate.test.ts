@@ -157,7 +157,7 @@ const rows: Row[] = [
     target: verb === 'press' || verb === 'type' ? TEXT_BOX : BENIGN,
     value: verb === 'press' ? 'a' : undefined,
     expect: 'attached.act_site_off_list',
-    message: 'BROKER_ATTACHED_ACT_SITES',
+    message: 'This site ("example.org") is not in BROKER_ATTACHED_ACT_SITES',
   })),
   ...ACTING.map((verb): Row => ({
     name: `${verb} with the act list empty (read-only as before)`,
@@ -890,7 +890,7 @@ const rows: Row[] = [
     verb: 'click',
     target: { accessibleName: 'Continue', tag: 'button', frameHost: 'pay.example.net' },
     expect: 'attached.act_site_off_list',
-    message: 'frame',
+    message: 'in a frame from "pay.example.net", inside the page on "example.com"',
   },
   {
     name: 'a control inside a frame from a listed host is decided on its facts',
@@ -903,6 +903,7 @@ const rows: Row[] = [
     verb: 'click',
     target: { accessibleName: 'Continue', tag: 'button', frameHost: '' },
     expect: 'attached.act_site_off_list',
+    message: 'in a frame from a page with no site of its own',
   },
   {
     name: 'a click that lands on the iframe element itself cannot rule out a field inside it',
@@ -1145,14 +1146,14 @@ const downloadRows: DownloadRow[] = [
     pageHost: 'example.org',
     fileHost: 'example.org',
     expect: 'attached.act_site_off_list',
-    message: 'BROKER_ATTACHED_ACT_SITES',
+    message: 'This site ("example.org") is not in BROKER_ATTACHED_ACT_SITES',
   },
   {
     name: 'the file off the list while the page is on it — the frame rule wearing a different hat',
     pageHost: 'example.com',
-    fileHost: 'somewhere-else.test',
+    fileHost: 'Somewhere-Else.test',
     expect: 'attached.act_site_off_list',
-    message: 'not in BROKER_ATTACHED_ACT_SITES',
+    message: 'The file is on "somewhere-else.test", reached from the page on "example.com"',
   },
   {
     name: 'the apex of a wildcarded domain is not covered (same rule as the acting gate)',
