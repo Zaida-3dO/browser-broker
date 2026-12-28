@@ -213,6 +213,93 @@ describe('the rule is satisfied by reaching the operation, not by appearing some
   });
 });
 
+/**
+ * The folded-tool parsing: the `actions` map and the `forActions` lists are
+ * read out of `tools.ts` by regex, and a regex that cannot match a shape does
+ * not fail on it — it drops it, and the arguments keyed to that shape leave
+ * the census without a word. That is the check passing for a reason unrelated
+ * to the property it asserts, so the shapes that once dropped silently are
+ * seeded here: an action name carrying a digit or a hyphen, an argument naming
+ * an action its tool does not have, and a map no pair parses out of.
+ *
+ * **What a green run here means:** the parser sees action names the narrower
+ * character classes dropped, and throws on the two shapes it still cannot
+ * represent. **What it does not mean:** that every conceivable actions-map
+ * spelling parses — the guards convert the rest from silent to loud, and a
+ * shape neither the classes nor the guards cover would still be a gap.
+ */
+describe('the folded-tool parsing cannot drop an action silently', () => {
+  it('sees an action whose name carries a digit or a hyphen', () => {
+    // Seeded against a **copy** of the surface, like the `wait_ms` seed: the
+    // one folded tool's actions map gains two actions in the spellings the
+    // narrower character classes could not match — `'two-step'` (a hyphen,
+    // quoted) and `step2` (a digit). Under them both actions left the map
+    // unread, and `lease_key` — which belongs to every action — was
+    // attributed to `sign_in` alone, so what the `done` branch reads was
+    // never checked.
+    const tools = readFileSync(TOOLS_SOURCE, 'utf8');
+    const anchor = "actions: { request: 'sign_in', done: 'sign_in_done' },";
+    assert.ok(
+      tools.includes(anchor),
+      'the seed cannot find the actions map to widen — update the seed, do not delete this test',
+    );
+    const widened = tools.replace(
+      anchor,
+      "actions: { request: 'sign_in', 'two-step': 'sign_in_done', step2: 'sign_in_done' },",
+    );
+    const declarations = declaredToolArguments(widened);
+    const attributed = (operation, name) =>
+      declarations.some(
+        (entry) =>
+          entry.tool === 'browser_sign_in' && entry.operation === operation && entry.name === name,
+      );
+    assert.ok(
+      attributed('sign_in_done', 'lease_key'),
+      'an action name carrying a digit or a hyphen was dropped, so an argument belonging to ' +
+        'every action left the census without a word',
+    );
+    assert.ok(
+      attributed('sign_in', 'what'),
+      'the `forActions` restriction stopped resolving: `what` belongs to the request action',
+    );
+    assert.ok(
+      !attributed('sign_in_done', 'what'),
+      'widening the key class must not widen the attribution: `what` belongs to `request` alone',
+    );
+  });
+
+  it('throws when an argument names an action its tool does not have', () => {
+    // The typo shape, and the shape an unparseable map entry leaves behind: an
+    // argument whose `forActions` resolves to no action is refused under every
+    // action a caller could send it with, and the census would drop it
+    // silently. It throws instead, naming the action the argument claims and
+    // the ones the map does have.
+    const tools = readFileSync(TOOLS_SOURCE, 'utf8');
+    const anchor = "forActions: ['request'],";
+    assert.ok(
+      tools.includes(anchor),
+      'the seed cannot find the forActions list to break — update the seed, do not delete this test',
+    );
+    const seeded = tools.replaceAll(anchor, "forActions: ['no_such_action'],");
+    assert.throws(() => declaredToolArguments(seeded), /no_such_action/);
+  });
+
+  it('throws when an actions map parses to no operation at all', () => {
+    // A folded tool whose map is written in a shape no pair parses out of — an
+    // operation supplied as a value rather than a literal, say. Every argument
+    // it carries would leave the census silently; this throws rather than
+    // reporting green over a map it cannot read.
+    const tools = readFileSync(TOOLS_SOURCE, 'utf8');
+    const anchor = "actions: { request: 'sign_in', done: 'sign_in_done' },";
+    assert.ok(
+      tools.includes(anchor),
+      'the seed cannot find the actions map to break — update the seed, do not delete this test',
+    );
+    const seeded = tools.replace(anchor, "actions: { request: operationNamed('sign_in') },");
+    assert.throws(() => declaredToolArguments(seeded), /parsed no operation/);
+  });
+});
+
 describe('the configuration half cannot pass vacuously', () => {
   it('does not treat the declaration table’s own `key:` field as a reader', () => {
     // The bug this pins: `key: 'BROKER_X'` was read as an assembled field

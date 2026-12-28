@@ -545,16 +545,43 @@ export function declaredToolArguments(source = readFileSync(TOOLS_SOURCE, 'utf8'
     const actionsMatch = /actions:\s*\{([^}]*)\}/.exec(region.slice(0, argumentsAt));
     const actionOperations = new Map();
     if (actionsMatch !== null) {
-      for (const pair of actionsMatch[1].matchAll(/([a-z_]+):\s*'([a-z_]+)'/g)) {
+      // The key side admits digits, hyphens and a quoted spelling, because an
+      // action name is a plain string key and nothing on the surface constrains
+      // it to snake_case. A narrower character class does not fail on such a
+      // name — it drops the pair, and the arguments keyed to it leave the
+      // census without a word, which is the check passing for a reason
+      // unrelated to the property it asserts. What still cannot be parsed
+      // throws below rather than dropping.
+      for (const pair of actionsMatch[1].matchAll(/'?([A-Za-z0-9_-]+)'?:\s*'([^']+)'/g)) {
         actionOperations.set(pair[1], pair[2]);
+      }
+      if (actionOperations.size === 0) {
+        throw new Error(
+          `${tool.tool} declares an actions map this check parsed no operation out of, so every ` +
+            'argument it carries would leave the census silently. A map that parses to nothing is ' +
+            'either written in a shape other than pairs of a name and an operation literal — which ' +
+            'this check cannot see through — or a folded tool with no actions at all, which refuses ' +
+            'every call it receives. Make the map parseable, or do not fold the tool.',
+        );
       }
     }
     const operationsFor = (forActions) =>
       actionOperations.size === 0
         ? [tool.operation]
-        : (forActions ?? [...actionOperations.keys()])
-            .map((action) => actionOperations.get(action))
-            .filter((operation) => operation !== undefined);
+        : (forActions ?? [...actionOperations.keys()]).map((action) => {
+            const operation = actionOperations.get(action);
+            if (operation === undefined) {
+              throw new Error(
+                `${tool.tool} declares an argument belonging to action "${action}", and its ` +
+                  `actions map has no such action: ${[...actionOperations.keys()].join(', ')}. An ` +
+                  'argument that belongs to no action the tool performs is refused under every ' +
+                  'action it could be sent with — or the map is written in a shape this check ' +
+                  'cannot parse, and the argument would leave the census silently. Either way this ' +
+                  'throws rather than passing it over.',
+              );
+            }
+            return operation;
+          });
 
     // Names written inline in this tool's argument list.
     const inlineNames = [...listRegion.matchAll(/name:\s*'([a-z_]+)'/g)];
@@ -565,7 +592,7 @@ export function declaredToolArguments(source = readFileSync(TOOLS_SOURCE, 'utf8'
       const actions =
         forActions === null
           ? undefined
-          : [...forActions[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+          : [...forActions[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
       for (const operation of operationsFor(actions)) {
         declarations.push({ tool: tool.tool, operation, name: match[1] });
       }
