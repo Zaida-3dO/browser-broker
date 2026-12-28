@@ -1507,7 +1507,7 @@ surface (§3.13), never on the agent's.
 
 ### 3.1 The list, and what it costs
 
-**Twelve tools.** Every description sits in a connected session's context on every turn whether or
+**Thirteen tools.** Every description sits in a connected session's context on every turn whether or
 not anything calls it, so surface area is a standing tax and the list is short on purpose.
 
 | # | Tool | One line |
@@ -1524,6 +1524,7 @@ not anything calls it, so surface area is a standing tax and the list is short o
 | 10 | `browser_download` | **Fetch a file this page links** — with the page's own credentials, inside the page — and keep it as an artifact of the lease. Returns a name, a path and a digest, **never the bytes** (§3.18). |
 | 11 | `browser_sign_in` | **Hit a login wall? Ask, on the tab you already hold** (§5.5.2). Your lease and your tab survive the wait. **`action` is `request` (ask) or `done` (the person confirmed: give the browser back, keeping this lease and its tab).** |
 | 12 | `browser_doctor` | **Why is the browser not working?** Every precondition, reported separately with its remedy. **No lease needed, and it only looks** (§3.17). |
+| 13 | `browser_profile_sessions` | **Does the signed-in profile hold a live session for this site?** Ask before navigating — navigating a stale profile wipes the leftovers. **No lease, no browser started, nothing written; names, hosts, expiries and flags, never values** (§3.19). |
 
 **Plus one thing that is not a tool: the operations snapshot** (§4.5). A command generates a
 self-contained file a person opens. It is deliberately absent from this list because no agent needs
@@ -1602,11 +1603,13 @@ carrying the key extends the lease. There is no keyed call that does not extend 
 would be a hole in the one rule the whole liveness model rests on, and it would produce leases that
 lapse while their caller was politely only looking.
 
-**Two tools take no key, and each for its own reason.** `browser_claim` is what issues one.
+**Three tools take no key, and each for its own reason.** `browser_claim` is what issues one.
 `browser_doctor` reports on the installation rather than
 on any lease (§3.17), and the caller most likely to need it is the one that cannot get a lease at
-all. `browser_status` is a fourth case and a different one: it takes the key *optionally*, because
-it answers a lease-scoped question with one and a pool-scoped question without (§3.3).
+all. `browser_profile_sessions` answers the pre-navigation question — does the signed-in profile
+hold a live session for this site — which by definition is asked before the caller holds anything
+(§3.19). `browser_status` is a case of its own and a different one: it takes the key *optionally*,
+because it answers a lease-scoped question with one and a pool-scoped question without (§3.3).
 
 **None of that weakens the rule above**, and the distinction is worth stating precisely: the rule is
 that a call *carrying* a key extends the lease it names, not that every call carries one. A call with
@@ -2270,6 +2273,11 @@ the obvious one.
 not masked: the field is absent. A service handing over cookie values is a credential-export feature
 whatever else it is called, and there is a test that seeds a cookie with a known string and asserts
 that string appears nowhere in the response or in the file.
+
+**The off-disk form of the same promise is §3.19.** The per-origin session check answers *does this
+profile hold a session for this site* from the stored rows, in this shape, without a lease — and the
+known-string test covers that path as it covers this one: the query there does not name the value
+columns, so there is no step at which one could appear.
 ### 3.10 `browser_evaluate`
 
 Takes the key, a tab and an expression. Returns the value inline when it is small, and a path when it
@@ -2900,6 +2908,15 @@ and the failure count is a count rather than a judgement.
 precondition is broken and what to do about it*. §3.3's keyless response points here when there is
 spare capacity, because spare capacity means capacity is not the fault.
 
+#### The second keyless read, and where its argument lives
+
+`browser_profile_sessions` (§3.19) is the second tool on the surface that reads and does not write,
+and the second that takes no key. **It owes the argument this section made, and §3.19 makes it**:
+the standing tax is the same tax, the condition is the same kind — the question has to be answerable
+before the caller holds anything — and the read-only property is the same property, held the same
+way. Nothing here changes for it: this tool still takes nothing at all, and `call.arguments_declared`
+is still the guard that keeps a diagnosis from growing into a remediation.
+
 ### 3.18 `browser_download` — the twelfth tool: a file the page fetches, kept as an artifact
 
 **One address, asked once: fetch this file this page links, and keep it.** The fetch runs **inside the
@@ -2994,6 +3011,117 @@ fetches addresses. The page's own origin policy bounds cross-origin fetches and 
 override the browser's. A one-time link the page mints on click cannot be fetched, because this route
 never clicks. All four are in `DECISIONS.md` §13p as gaps, so the caller learns them from the design
 rather than from a failed download.
+
+### 3.19 `browser_profile_sessions` — the thirteenth tool: is this profile signed in to this site?
+
+**One question, asked before the caller holds anything: does the signed-in browser's profile hold a
+live session for this site?** Takes `origin` — a hostname or an ordinary web address — and no key.
+Answers with the stored cookies the browser would send to that host and the domains under it (names,
+hosts, expiries, flags — **never values**, §3.9), the evidence verdict, and where there is one the
+reason the answer is not a plain yes or no.
+
+**The answer is flat, and the scope is why.** One browser is answered about — the signed-in one,
+under *Scope* below — so there is no per-browser list to carry, and no timestamp: the answer
+describes the store as of this call, read off disk in the moment. A caller deciding whether to
+navigate branches on one field, the verdict, and reads the rows behind it when it wants to know
+what the verdict rests on. A minimal present/absent verdict was the alternative weighed, and the
+metadata shape won on the ground §3.9 already settled: per-cookie names, hosts, expiries and flags
+leak **strictly nothing new** — the same shape the live read returns for the same jar — and they
+are what lets a caller tell a live session from a leftover that expired yesterday.
+
+#### Why it earns its place on a surface that charges per turn
+
+§3.1 opens by saying every description here is a standing tax paid on every turn of every session,
+and **a second keyless read tool owes the argument `browser_doctor` made** (§3.17). The tax is real,
+and the argument is the condition it answers:
+
+> **The question has to be answered before the caller holds anything, and every door that already
+> exists is behind something.**
+
+The measured failure it closes: a caller navigating a stale profile triggered a redirect that wiped
+the leftover cookies — **a stale lane destroys itself the moment it is touched**, so asking afterwards
+is too late. The doors that already existed, and why each is one step short:
+
+- **`browser_read what=cookies`** answers from the live browsing context, and needs a lease. By the
+  time the caller holds one it is one call from the thing it was trying to avoid — and a lease runs
+  against a browser that, being up, holds the profile's store under an exclusive lock anyway.
+- **`browser_doctor`** is keyless, but answers the whole-profile question — *does this profile hold a
+  session at all* — as a row count. A wiped profile still carries rows, and an unexpired row for the
+  wrong host is the most common way a lane goes bad. A count is one column short of the question.
+- **Launching a browser to look** is what this module refuses to do: a check that launched a browser
+  against the profile could itself take the profile's lock — reporting a fault it had just caused.
+
+So the check reads the profile's cookie store **off disk** — read-only, no browser launched, no
+navigation — filtered by the host the caller names. It is the cold pre-claim case, and §3.19 says
+so: the store is readable exactly when the browser is stopped, which is the state a caller asking
+*before it navigates* is in.
+
+#### The shape that was weighed and rejected: a `site` argument on `browser_doctor`
+
+The alternative to a second tool was one argument on the first, and it was rejected on the property
+§3.17's table lists as load-bearing: **`browser_doctor` takes nothing at all.** There is no `fix`, no
+`browser`, no `close`, and an invented argument is refused rather than ignored — that refusal is the
+guard that keeps a diagnosis from growing into a remediation. A `site` argument would be the first
+argument this tool ever took, and it would break the shape in three ways at once:
+
+- **The report's meaning would depend on an argument.** Every precondition is reported separately,
+  always; with `site`, the sign-in row would answer about one host when a host was named and about
+  all of them when one was not — two answers under one row, and a reader who forgot which call they
+  made would read the wrong one.
+- **The command would not follow.** `broker doctor` has no site flag and the operation is one name
+  on both routes (§5.3, §8); a tool that answers a different question per argument is the drift the
+  parity claim exists to catch.
+- **The caller that needs it is not the caller doctor serves.** The chat deciding whether to navigate
+  wants one field, not a dozen rows about the installation. Pointing it at `browser_doctor` would be
+  answering a different question than the one asked, in the tool built for another.
+
+#### What it reads, and what it never reads
+
+| | |
+|---|---|
+| The store's location | The same candidates the doctor's sign-in check walks — `Default/Network/Cookies`, then `Default/Cookies` (§5.5.1) |
+| The columns | `name`, `host_key`, `expires_utc`, `is_persistent`, `is_secure`, `is_httponly` — metadata. **The query does not name the value columns**, so there is no step at which a value could appear: §3.9's rule is a shape, not a refusal, and the known-string test covers this path as it covers the live read |
+| The expiry | `expires_utc` is microseconds since 1601; a row that expired before the call does not count. A session cookie (no expiry) counts and is reported with a null expiry, not a magic number |
+| The write side | Nothing. The store is opened read-only, no browser is launched, no tab is touched, no ledger row is written — and the cookie-seeding boundary (§3.2) is untouched: **a read is not a write**, and this tool is on the reading side of that line |
+
+#### The matching rule, written down
+
+Chromium stores a domain cookie under a **leading dot** — `.example.com` — and a host-only cookie
+under the host itself — `example.com`. A stored row counts for the host `H` when its `host_key`,
+stripped of that dot, is a domain `D` with `H === D` or `H` sitting under `D`. So the rows that can
+answer for `H` are the host-only row for `H` itself, plus the dotted row for `H` and for every
+domain `H` sits under — and **the host-only row of a subdomain is deliberately not among them**: a
+host-only cookie for `www.example.com` is not sent to `example.com`, and counting one there would
+answer with a cookie the browser would never send. This is the off-disk form of the question
+`browser_read what=cookies` asks the live context, and the browser does the matching itself; asking
+the same way here keeps the two routes' answers about the same jar the same jar.
+
+#### The evidence, and its asymmetry
+
+The verdicts are the doctor's, from the same store under the same rules:
+
+| Evidence | What it means | How strong |
+|---|---|---|
+| `session-present` | Unexpired cookies are stored for this host | **Strong** — rows were stored and have not expired |
+| `no-session-found` | The store was read, the browser was measured not running, and nothing is stored | **Weak** — a site that keeps its session in local storage leaves this table empty while being perfectly signed in; this is the absence of evidence, never evidence of absence |
+| `no-profile` | The profile has not been created yet | — |
+| `undetermined` | The store is locked, absent or corrupt; the origin named no host; or a zero whose meaning nothing established | — says why, always |
+
+A running browser holds the store under an exclusive lock — measured, and `immutable=1` does not
+rescue it — so the answer in that state is `undetermined` naming the cause, never a confident empty:
+that is the reporter's "looks healthy by row count" failure inverted, and the close-the-browser-and-
+ask-again remedy travels with it. A zero with nobody having measured whether a browser is running is
+`undetermined` too, for the reason `session.ts` states: the same zero means opposite things in the
+two states, and picking one without the measurement is how this check once reported a confident
+negative on installations nobody had asked about.
+
+#### Scope
+
+**The launched, persistent profile — the signable browser — and no other.** The private browser is
+not answered about, for the reason the doctor's sign-in check is not run for it: its profile is
+ephemeral. **Attached browsers are not answered about either**: an attached browser is a person's own
+browser, this service does not hold its store and does not read it, and a later piece may add named
+attached profiles — which changes that piece, not this row.
 
 ---
 
@@ -3190,6 +3318,13 @@ Every §3 operation has one, so parity is real rather than claimed: `claim`, `st
 `sign in done`. **Thirteen commands**, one per operation (the tool surface folds the last two into
 `browser_sign_in` and has no feedback tool), and the diff rides on `capture` here exactly as it does
 there (§3.11) rather than being a command of its own.
+
+**One operation has no command, and the exception is written rather than quiet:** `profile_sessions`
+is answered on the tool route only. The question it answers — does the signed-in profile hold a live
+session for this site — is the pre-navigation question (§3.19), asked before the caller holds a
+lease, and the command line's whole-profile answer stays `broker doctor`'s sign-in row. The CLI
+route carries a written waiver for it (`CLI_OPERATION_WAIVERS`), the conformance runner accepts a
+waiver of a read only, and the suite drives the operation where it is offered.
 
 **`broker sign in` is not `broker login`, and both stay.** The first is a *caller* asking a person to
 sign in on the tab it already holds (§5.5.2) and takes a lease key; the second is the person driving

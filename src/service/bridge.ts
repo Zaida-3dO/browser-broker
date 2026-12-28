@@ -4,7 +4,8 @@ import type { BrokerService, OperationOutcome, OperationRequest } from '../adapt
 import type { OperationName } from '../adapter/operations.ts';
 import { resolveAutomationProbe } from '../browser/automation-probe.ts';
 import type { Environment } from '../config/environment.ts';
-import { discoveryProbesFromStore, runDoctor } from '../doctor/report.ts';
+import { browserIsRunning, discoveryProbesFromStore, runDoctor } from '../doctor/report.ts';
+import { inspectProfileSessionsForOrigin } from '../doctor/session.ts';
 import { BrokerError } from '../errors.ts';
 import {
   recordFeedback,
@@ -13,6 +14,7 @@ import {
   type FeedbackSubmission,
 } from '../feedback/record.ts';
 import { hashKey } from './keys.ts';
+import { SIGNABLE_BROWSER } from './operations/sign-in.ts';
 import { CallRefusal } from './refusals.ts';
 import type { Broker } from './broker.ts';
 
@@ -501,6 +503,44 @@ export function serviceFor(options: BridgeOptions): BrokerService {
         }
         return doctorReport(environment, db);
       }
+
+      // **The second operation that does not reach the broker**, and the
+      // second that is not an arbitration path: the per-origin session
+      // check (§3.19). Like `doctor` it reports on the installation — here
+      // one profile's cookie store, read off disk, read-only — and like
+      // `doctor` it runs the same implementation the rest of the service
+      // uses, so there is one answer and not a second one free to drift.
+      //
+      // **The origin is read here and nothing else is decided here.** The
+      // host matching, the expiry cut and every cannot-answer branch belong
+      // to `inspectProfileSessionsForOrigin` (`src/doctor/session.ts`), for
+      // the reason `check-argument-reachability` states about this file:
+      // there is one place to look, and a rule split between the bridge and
+      // the module below it is a rule that holds on one route's vocabulary
+      // and not the other's.
+      case 'profile_sessions': {
+        if (environment === undefined) {
+          // The same refusal and the same reason `doctor` gives: a service
+          // built without an environment has no profile root to read, and
+          // the honest answer is the one a caller branching on the code
+          // already handles.
+          throw new CallRefusal(
+            'unknown_operation',
+            'This service was built without an environment, so there is no profile root to read. The per-origin session check reads the signed-in browser’s profile directory — a fact about the installation, not about a lease.',
+          );
+        }
+        // **The same three-valued liveness reading the doctor's sign-in
+        // check uses, and for the same reason**: whether a browser is
+        // running is what decides whether a zero read means *nothing
+        // flushed yet* or *no session stored* — see `browserIsRunning` in
+        // `doctor/report.ts`, and the measured fact behind it in
+        // `doctor/session.ts`. `undefined` stays `undefined` all the way
+        // down; a collapsed `false` is how this check once reported a
+        // confident negative on installations nobody had asked about.
+        const discovery = discoveryProbesFromStore(db);
+        const browserRunning = browserIsRunning(discovery?.[SIGNABLE_BROWSER]);
+        return profileSessionsAnswer(environment, argument(args, 'origin'), browserRunning);
+      }
     }
   };
 
@@ -575,6 +615,50 @@ function doctorReport(
       detail: check.detail,
       ...(check.remedy === undefined ? {} : { remedy: check.remedy }),
     })),
+  };
+}
+
+/**
+ * The per-origin session answer, shaped for a route rather than for a
+ * terminal (§3.19).
+ *
+ * Translation only, the rule {@link doctorReport} states: the read is
+ * `inspectProfileSessionsForOrigin`'s, unchanged and un-reimplemented, and
+ * this is the fields a caller branches on. The evidence vocabulary is the
+ * doctor's, and the cookies are the §3.9 shape — names, hosts, expiries and
+ * flags, **never values**: the probe type carries no value column, so there
+ * is no step here at which one could be added and none for a later edit to
+ * forget removing.
+ *
+ * **`running` is absent exactly when nobody measured it.** A default `false`
+ * beside the answer would say *no browser is running* on installations no
+ * probe was supplied for, and the zero branch below it in `session.ts` turns
+ * on exactly that difference.
+ */
+function profileSessionsAnswer(
+  environment: Environment,
+  origin: unknown,
+  browserRunning: boolean | undefined,
+): Readonly<Record<string, unknown>> {
+  const probe = inspectProfileSessionsForOrigin(
+    environment.profileRoot,
+    SIGNABLE_BROWSER,
+    origin,
+    ...(browserRunning === undefined ? [] : [{ browserRunning }]),
+  );
+  return {
+    // The host the answer is about: the normalized one on success, the
+    // caller's own trimmed string on a shape failure, so the reason below
+    // can be checked against what was actually received.
+    origin: probe.host,
+    browser: SIGNABLE_BROWSER,
+    ...(probe.browserRunning === undefined ? {} : { running: probe.browserRunning }),
+    evidence: probe.evidence,
+    ...(probe.cookies === undefined ? {} : { cookies: probe.cookies }),
+    ...(probe.storeRelativePath === undefined
+      ? {}
+      : { storeRelativePath: probe.storeRelativePath }),
+    ...(probe.reason === undefined ? {} : { reason: probe.reason }),
   };
 }
 

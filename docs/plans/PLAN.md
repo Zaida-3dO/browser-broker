@@ -369,7 +369,7 @@ signed-in profile"* has an answer at all. `SCHEMA.md` §3.10 has the full reason
 
 ### A deliberately small surface
 
-**Twelve tools, not forty.** Every tool's description is resident in a connected agent's context on
+**Thirteen tools, not forty.** Every tool's description is resident in a connected agent's context on
 every turn whether or not anything calls it, so surface area is a standing tax on every session. The
 concrete list lives in `SCHEMA.md`; the principle is that browser *actions* collapse into one tool
 with an action enum rather than one tool per verb, and the trade-off — an enum is less discoverable,

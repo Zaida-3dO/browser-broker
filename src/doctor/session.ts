@@ -124,6 +124,100 @@ export type SessionEvidence =
   /** There is a profile and the question could not be answered. */
   | 'undetermined';
 
+/**
+ * The microseconds between the Chromium epoch (1601-01-01) and the Unix
+ * epoch (1970-01-01), which is what `expires_utc` is counted from.
+ *
+ * **The magnitude is worth knowing before it is trusted.** Values of this
+ * counter run to about 1.3 × 10^16 — past the range a JavaScript number
+ * holds exactly (2^53 ≈ 9.0 × 10^15) by a factor of about one and a half —
+ * so a value read out of the store is within a couple of *microseconds* of
+ * the integer SQLite holds. That is an error four orders of magnitude below
+ * the millisecond precision this module reports, and invisible in every
+ * comparison it is used for. The comparison itself happens inside SQLite,
+ * where the column is an exact 64-bit integer.
+ */
+export const CHROMIUM_EPOCH_OFFSET_MICROSECONDS = 11_644_473_600_000_000;
+
+/**
+ * One row of the cookie store, as metadata: the columns a sign-in question
+ * needs and nothing else.
+ *
+ * **The store's value columns are not in this shape, and the query that
+ * fills it does not name them.** `value` and `encrypted_value` are the only
+ * encrypted or credential-bearing columns there are, and a `SELECT` that
+ * never names them cannot return them however the table grows (§3.9: names,
+ * domains, expiries and flags — never values; §7.1 `read.cookies_no_values`
+ * is a shape, not a refusal).
+ */
+export interface StoredCookieRow {
+  readonly name: string;
+  readonly host_key: string;
+  /** Chromium epoch: microseconds since 1601. `<= 0` is a session cookie. */
+  readonly expires_utc: number;
+  readonly is_persistent: number;
+  readonly is_secure: number;
+  readonly is_httponly: number;
+}
+
+/**
+ * A stored cookie as the §3.9 shape: name, origin, expiry and flags — and
+ * structurally no value, the same promise the live read makes.
+ *
+ * `expires` is `null` for a session cookie — the same distinction the live
+ * path draws, where `real.ts` decodes the automation library's negative
+ * expiry into a null rather than leaving a magic number; here the store's
+ * own marker for "no expiry" is `expires_utc <= 0`. A persistent cookie
+ * carries its expiry as an ISO string.
+ */
+export interface CookieMetadata {
+  readonly name: string;
+  readonly host_key: string;
+  readonly expires: string | null;
+  readonly persistent: boolean;
+  readonly secure: boolean;
+  readonly httpOnly: boolean;
+}
+
+/**
+ * What the per-origin inspection concluded.
+ *
+ * The evidence vocabulary is the whole-profile probe's, on purpose: the two
+ * questions — *does this profile hold a session at all* and *does it hold
+ * one for this site* — are answered from the same store with the same
+ * honesty rules, and a caller that has learned one has learned both.
+ */
+export interface OriginSessionProbe {
+  readonly evidence: SessionEvidence;
+  /**
+   * The host the answer is about: normalized — lower-case, no trailing dot
+   * — when the origin named one, and the caller's own trimmed string when
+   * it did not, so the reason can be checked against what was received.
+   */
+  readonly host: string;
+  /**
+   * Whether a browser was measured to be running against this profile.
+   *
+   * **Absent whenever nobody asked**, which is the same three-valued
+   * convention {@link InspectOptions.browserRunning} keeps: a `false` here
+   * licenses the negative verdict and must be a measurement, not a default.
+   */
+  readonly browserRunning?: boolean | undefined;
+  /**
+   * The stored cookies for this host, as metadata.
+   *
+   * **Present whenever the store was opened and read, absent otherwise** —
+   * the same rule {@link SessionProbe.cookieCount} keeps, in the shape that
+   * carries more: an empty list from a file that was never opened reads as
+   * a measurement and is not one.
+   */
+  readonly cookies?: readonly CookieMetadata[];
+  /** Which candidate layout the store was found at. Relative, never absolute. */
+  readonly storeRelativePath?: string;
+  /** Why the answer is not a plain yes or no. Always set when it is not. */
+  readonly reason?: string;
+}
+
 export interface SessionProbe {
   readonly evidence: SessionEvidence;
   /**
@@ -159,16 +253,42 @@ export interface CookieStoreReader {
    * neither can be produced portably.
    */
   readonly countCookies: (file: string) => { readonly count: number } | { readonly error: string };
+  /**
+   * Read the metadata rows for one host, or report why the store could not
+   * be read.
+   *
+   * `hostKeys` is the candidate set {@link hostKeyCandidates} derives from
+   * the host the caller named — the filter is part of the read, not a pass
+   * over everything followed by a comparison, because the question is about
+   * one host and the store can hold rows for thousands. `nowUtc` is the
+   * same Chromium-epoch clock {@link StoredCookieRow.expires_utc} is
+   * counted from, and rows that expired before it do not come back: an
+   * expired row is not a live session, and counting one would answer the
+   * reporter's question with the stale profile's own leftovers.
+   *
+   * The same injection reason as {@link countCookies}: the locked and
+   * corrupt branches have to be reachable by a test, and neither is
+   * portable.
+   */
+  readonly readCookieRows: (
+    file: string,
+    hostKeys: readonly string[],
+    nowUtc: number,
+  ) => { readonly rows: readonly StoredCookieRow[] } | { readonly error: string };
 }
 
 /**
- * The real reader: opens the store **read-only** and counts.
+ * The real reader: opens the store **read-only** and reads.
  *
  * Read-only is not a precaution, it is the contract — `checks.ts` promises
  * the doctor changes nothing, and a cookie store opened for writing can be
  * migrated by the opening process. Opening a browser's own store read-write
  * to ask a question would be able to damage the one thing this whole command
  * exists to protect.
+ *
+ * **The query names metadata columns and nothing else.** There is no
+ * `SELECT *` here to grow a value column into an answer later; the column
+ * list is the §3.9 shape written as SQL.
  */
 export function realCookieStoreReader(): CookieStoreReader {
   return {
@@ -178,6 +298,32 @@ export function realCookieStoreReader(): CookieStoreReader {
         try {
           const row = db.prepare<[], { n: number }>('SELECT COUNT(*) AS n FROM cookies').get();
           return { count: row?.n ?? 0 };
+        } finally {
+          db.close();
+        }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
+      }
+    },
+    readCookieRows: (file, hostKeys, nowUtc) => {
+      try {
+        const db = new Database(file, { readonly: true, fileMustExist: true });
+        try {
+          const placeholders = hostKeys.map(() => '?').join(', ');
+          // The expiry cut happens here rather than in JavaScript because
+          // the column is an exact 64-bit integer in SQLite and a rounded
+          // double out of it — the comparison belongs where the precision
+          // is. `expires_utc <= 0` is the session-cookie case: no expiry,
+          // so never expired.
+          const rows = db
+            .prepare<unknown[], StoredCookieRow>(
+              `SELECT name, host_key, expires_utc, is_persistent, is_secure, is_httponly
+               FROM cookies
+               WHERE host_key IN (${placeholders})
+                 AND (expires_utc <= 0 OR expires_utc > ?)`,
+            )
+            .all(...hostKeys, nowUtc);
+          return { rows };
         } finally {
           db.close();
         }
@@ -242,19 +388,26 @@ function findCookieStore(directory: string):
 }
 
 /**
- * Inspect one profile and say what the evidence supports.
+ * What the profile and store search found, before any store is opened.
  *
- * Every branch that cannot answer says so and says why. There is no branch
- * that returns `no-session-found` on evidence that would also be produced by
- * a signed-in profile.
+ * Both inspections — the whole-profile count and the per-origin read —
+ * begin with the same two questions, and the sentences they answer them
+ * with are the same sentences. A second copy of either would be a second
+ * place for the two to disagree about what a missing profile or a missing
+ * store means, which is the drift this module's own comments exist to
+ * prevent.
  */
-export function inspectProfileSession(
-  profileRoot: string,
-  browser: BrowserId,
-  options: InspectOptions = {},
-): SessionProbe {
-  const directory = profileDirectory(profileRoot, browser);
+type StoreSearch =
+  | { readonly kind: 'no-profile'; readonly reason: string }
+  | { readonly kind: 'no-store'; readonly reason: string }
+  | {
+      readonly kind: 'found';
+      readonly file: string;
+      readonly relative: string;
+      readonly alsoNote: string;
+    };
 
+function searchProfileStore(directory: string): StoreSearch {
   let profilePresent: boolean;
   try {
     profilePresent = fs.statSync(directory).isDirectory();
@@ -264,7 +417,7 @@ export function inspectProfileSession(
 
   if (!profilePresent) {
     return {
-      evidence: 'no-profile',
+      kind: 'no-profile',
       reason:
         'No profile directory. It is created by the setup handshake on the next spawn, and nobody has signed in against it.',
     };
@@ -279,31 +432,61 @@ export function inspectProfileSession(
     // a profile keeping its store somewhere neither candidate names is
     // indistinguishable from one that has genuinely never been used. So this
     // reports what was looked for and where, and concludes nothing.
-    //
-    // No `cookieCount`: a count from a file that was never opened is a
-    // measurement that did not happen, and reporting `0` would re-tell in a
-    // number the same overstatement this branch just removed from the prose.
     return {
-      evidence: 'undetermined',
+      kind: 'no-store',
       reason: `No cookie store was found at either known location (${COOKIE_STORE_CANDIDATES.map((candidate) => candidate.join('/')).join(' or ')}). Chromium has kept the store in different places across versions, so a profile holding one elsewhere would look exactly like this; nothing is concluded about whether a session exists.`,
     };
   }
 
-  const reader = options.reader ?? realCookieStoreReader();
-  const outcome = reader.countCookies(store.file);
-
-  // Said on every branch below that reports an outcome, because the whole
-  // value of naming the file is that a reader can go and look at the same one.
+  // Said on every branch of both inspections that reports an outcome,
+  // because the whole value of naming the file is that a reader can go and
+  // look at the same one.
   const alsoNote =
     store.alsoPresent.length === 0
       ? ''
       : ` A store is also present at ${store.alsoPresent.join(' and ')}; it is left unread, because a profile migrated between layouts holds both and adding the two together would count one store twice.`;
 
+  return {
+    kind: 'found',
+    file: store.file,
+    relative: store.relative,
+    alsoNote,
+  };
+}
+
+/**
+ * Inspect one profile and say what the evidence supports.
+ *
+ * Every branch that cannot answer says so and says why. There is no branch
+ * that returns `no-session-found` on evidence that would also be produced by
+ * a signed-in profile.
+ */
+export function inspectProfileSession(
+  profileRoot: string,
+  browser: BrowserId,
+  options: InspectOptions = {},
+): SessionProbe {
+  const found = searchProfileStore(profileDirectory(profileRoot, browser));
+
+  if (found.kind === 'no-profile') {
+    return { evidence: 'no-profile', reason: found.reason };
+  }
+
+  if (found.kind === 'no-store') {
+    // No `cookieCount`: a count from a file that was never opened is a
+    // measurement that did not happen, and reporting `0` would re-tell in a
+    // number the same overstatement the prose above just removed.
+    return { evidence: 'undetermined', reason: found.reason };
+  }
+
+  const reader = options.reader ?? realCookieStoreReader();
+  const outcome = reader.countCookies(found.file);
+
   if ('error' in outcome) {
     return {
       evidence: 'undetermined',
-      storeRelativePath: store.relative,
-      reason: `The cookie store at ${store.relative} could not be read (${outcome.error}). A store held open by a running browser is the ordinary cause; nothing is concluded from a read that did not happen.${alsoNote}`,
+      storeRelativePath: found.relative,
+      reason: `The cookie store at ${found.relative} could not be read (${outcome.error}). A store held open by a running browser is the ordinary cause; nothing is concluded from a read that did not happen.${found.alsoNote}`,
     };
   }
 
@@ -311,8 +494,8 @@ export function inspectProfileSession(
     return {
       evidence: 'session-present',
       cookieCount: outcome.count,
-      storeRelativePath: store.relative,
-      ...(alsoNote === '' ? {} : { reason: alsoNote.trim() }),
+      storeRelativePath: found.relative,
+      ...(found.alsoNote === '' ? {} : { reason: found.alsoNote.trim() }),
     };
   }
 
@@ -323,8 +506,8 @@ export function inspectProfileSession(
     return {
       evidence: 'undetermined',
       cookieCount: 0,
-      storeRelativePath: store.relative,
-      reason: `The stored cookie count at ${store.relative} is zero and a browser is running against this profile. A browser writes its cookies down when it shuts down cleanly, so a zero read while one is live means the store has nothing flushed yet rather than that nobody is signed in. Close the browser and ask again.${alsoNote}`,
+      storeRelativePath: found.relative,
+      reason: `The stored cookie count at ${found.relative} is zero and a browser is running against this profile. A browser writes its cookies down when it shuts down cleanly, so a zero read while one is live means the store has nothing flushed yet rather than that nobody is signed in. Close the browser and ask again.${found.alsoNote}`,
     };
   }
 
@@ -338,15 +521,278 @@ export function inspectProfileSession(
     return {
       evidence: 'undetermined',
       cookieCount: 0,
-      storeRelativePath: store.relative,
-      reason: `The stored cookie count at ${store.relative} is zero, and nothing established whether a browser is running against this profile. A zero means the store has nothing flushed yet while a browser is live, and means no session is stored once one has exited — so without that answer the count does not distinguish the two.${alsoNote}`,
+      storeRelativePath: found.relative,
+      reason: `The stored cookie count at ${found.relative} is zero, and nothing established whether a browser is running against this profile. A zero means the store has nothing flushed yet while a browser is live, and means no session is stored once one has exited — so without that answer the count does not distinguish the two.${found.alsoNote}`,
     };
   }
 
   return {
     evidence: 'no-session-found',
     cookieCount: 0,
-    storeRelativePath: store.relative,
-    reason: `The profile has a cookie store at ${store.relative}, no browser is running against it, and it holds no cookies. That is what a profile nobody has signed into looks like — though a site that keeps its session only in local storage would look the same, so this is the absence of evidence rather than evidence of absence.${alsoNote}`,
+    storeRelativePath: found.relative,
+    reason: `The profile has a cookie store at ${found.relative}, no browser is running against it, and it holds no cookies. That is what a profile nobody has signed into looks like — though a site that keeps its session only in local storage would look the same, so this is the absence of evidence rather than evidence of absence.${found.alsoNote}`,
+  };
+}
+
+// ── The per-origin question ────────────────────────────────────────────────
+//
+// The inspection above answers *does this profile hold a session at all*.
+// The one below answers the question a caller actually asks before it
+// navigates: *does this profile hold a session for **this site***. The
+// difference is the whole of a feedback report — a wiped profile still
+// carries rows, and an unexpired row for the wrong host is the most common
+// way a lane goes bad, because navigating a stale profile is what destroys
+// the leftovers. A row count cannot tell those two apart; a read filtered
+// by host can.
+//
+// **This is the cold pre-claim case, and says so.** The store is read off
+// disk, with no browser launched and no navigation — the same design
+// constraint the module header states for the count, and the same measured
+// fact behind it: a running browser holds the store under an exclusive
+// lock, so an off-disk answer exists exactly when the browser is stopped.
+// That is the state a caller asking *before it navigates* is in, and it is
+// not a limitation this module can work around rather than state.
+
+/**
+ * The origin a caller named, as the host this check reads for.
+ *
+ * ── Two shapes are accepted, because the caller holds one or the other ───
+ *
+ * A chat deciding whether to navigate holds a **URL**; a person or a script
+ * naming a site often holds just the **hostname**. Both are read: an
+ * address is parsed for its host — scheme, port, path and query dropped,
+ * because none of them is part of what a cookie is keyed by — and anything
+ * that is not an address is read as a hostname. A port is stripped from a
+ * bare `host:port` for the same reason, and the URL parser's own output
+ * arrives lower-cased and punycoded, which is the form Chromium keeps
+ * `host_key` in.
+ *
+ * ── What a shapeless origin is, and what it is not ───────────────────────
+ *
+ * An origin that is neither — empty, a scheme that is not ordinary web
+ * traffic, nothing shaped like a hostname — comes back as an error rather
+ * than a host. **It is not a refusal of the call**: the answer is
+ * `undetermined` with the reason, the shape every cannot-answer branch of
+ * this module uses, because an `unknown` that says why beats a confident
+ * wrong answer about a host that cannot exist. What it is, is the absence
+ * of a host to look for: **no store is opened**, and the reason says so.
+ *
+ * The hostname shape check is permissive on purpose — every character a
+ * hostname can hold, and no opinion about whether the host exists. Whether
+ * a permissive host finds rows is the store's answer to give, honestly; a
+ * stricter gate here would refuse hosts this check could perfectly well
+ * read, and the direction a guard must not err in is toward answering
+ * about a host nobody named.
+ */
+export function parseOriginHost(
+  origin: unknown,
+): { readonly host: string } | { readonly error: string } {
+  if (typeof origin !== 'string' || origin.trim() === '') {
+    return { error: 'nothing was given' };
+  }
+
+  const trimmed = origin.trim();
+  let candidate = trimmed.toLowerCase();
+
+  // A trailing dot is the root label written out, and the store never holds
+  // one. A port is not part of what a cookie is keyed by, so `host:port` is
+  // read as `host` — but only where what remains is shaped like a hostname,
+  // so that a real address falls through to the parser instead.
+  candidate = candidate.replace(/\.$/u, '').replace(/:\d{1,5}$/u, '');
+  if (/^[a-z0-9.-]+$/u.test(candidate)) {
+    return { host: candidate };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { error: 'it is not a hostname or a web address' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { error: `the address uses "${parsed.protocol}", which is not ordinary web traffic` };
+  }
+  if (parsed.hostname === '') {
+    return { error: 'the address names no host' };
+  }
+  return { host: parsed.hostname };
+}
+
+/**
+ * The `host_key` values a stored row can carry and still be a cookie for
+ * this host.
+ *
+ * ── The matching rule, which is Chromium's and not this module's ─────────
+ *
+ * Chromium stores a domain cookie under a **leading dot** — `.example.com`
+ * — and a host-only cookie under the host itself — `example.com`. A row is
+ * a cookie for the host `H` when its host_key, stripped of that dot, is a
+ * domain `D` with `H === D` or `H` sitting under `D` (`www.example.com`
+ * ends with `.example.com`). So the rows that can answer for `H` are:
+ *
+ * - the host-only row for `H` itself, and
+ * - the dotted row for `H` and for every domain `H` sits under.
+ *
+ * **The host-only row of a subdomain is deliberately absent.** A host-only
+ * cookie for `www.example.com` is not sent to `example.com`, and counting
+ * one there would answer the caller's question with a cookie the browser
+ * would never send — a wrong-host row passing for a session, which is the
+ * exact confusion this check exists to end.
+ *
+ * This is the off-disk form of the question the live read asks: `browser_read
+ * what=cookies` hands back the cookies the browsing context would send to
+ * the page's address, and the browser does this matching itself. Asking the
+ * same way here is what keeps the two routes' answers about the same jar
+ * the same jar.
+ */
+export function hostKeyCandidates(host: string): readonly string[] {
+  const labels = host.split('.');
+  const candidates = [host];
+  for (let start = 0; start < labels.length; start += 1) {
+    candidates.push(`.${labels.slice(start).join('.')}`);
+  }
+  return candidates;
+}
+
+/**
+ * One stored row as the §3.9 shape: the epoch decoded, the flags as
+ * booleans, and no value anywhere — the row type does not carry one, so
+ * there is no step here at which one could appear.
+ *
+ * `expires_utc <= 0` is the session-cookie case — no expiry, so never
+ * expired — and is reported as `null`, the same distinction the live path
+ * draws rather than leaving a magic number for a reader to decode.
+ */
+function decodeCookieRow(row: StoredCookieRow): CookieMetadata {
+  return {
+    name: row.name,
+    host_key: row.host_key,
+    expires:
+      row.expires_utc <= 0
+        ? null
+        : new Date((row.expires_utc - CHROMIUM_EPOCH_OFFSET_MICROSECONDS) / 1000).toISOString(),
+    persistent: row.is_persistent !== 0,
+    secure: row.is_secure !== 0,
+    httpOnly: row.is_httponly !== 0,
+  };
+}
+
+/**
+ * Does this profile hold a session for this host?
+ *
+ * The same evidence vocabulary and the same honesty rules as
+ * {@link inspectProfileSession}, applied to one host: a positive is strong
+ * (rows were stored and have not expired), a zero is weak (a site that
+ * keeps its session in local storage leaves this table empty while being
+ * perfectly signed in, and a live browser has not necessarily flushed), and
+ * every branch that cannot answer says so and says why.
+ *
+ * **The origin is taken raw, and the parse is part of the answer.** A
+ * caller that named no host gets `undetermined` with the reason and the
+ * store never opened — there is no host to look for, and a count from a
+ * question nobody could ask is the measurement-that-did-not-happen this
+ * module has already removed from its prose once.
+ */
+export function inspectProfileSessionsForOrigin(
+  profileRoot: string,
+  browser: BrowserId,
+  origin: unknown,
+  options: InspectOptions = {},
+): OriginSessionProbe {
+  const running = options.browserRunning;
+  const runningNote = running === undefined ? {} : { browserRunning: running };
+
+  const parsed = parseOriginHost(origin);
+  if ('error' in parsed) {
+    return {
+      evidence: 'undetermined',
+      host: typeof origin === 'string' ? origin.trim().slice(0, 120) : '',
+      ...runningNote,
+      reason:
+        `The origin could not be read as a host (${parsed.error}). Pass a hostname like ` +
+        `example.com, or an ordinary web address — http:// or https:// — and this answers ` +
+        `about that host and every domain under it. No cookie store was opened: with no host ` +
+        `named there was nothing to look for.`,
+    };
+  }
+
+  const host = parsed.host;
+  const found = searchProfileStore(profileDirectory(profileRoot, browser));
+
+  if (found.kind === 'no-profile') {
+    return { evidence: 'no-profile', host, ...runningNote, reason: found.reason };
+  }
+
+  if (found.kind === 'no-store') {
+    // No `cookies`: an empty list from a file that was never opened reads
+    // as a measurement and is not one — the rule `SessionProbe.cookieCount`
+    // keeps, in the shape that carries more.
+    return { evidence: 'undetermined', host, ...runningNote, reason: found.reason };
+  }
+
+  const reader = options.reader ?? realCookieStoreReader();
+  const outcome = reader.readCookieRows(
+    found.file,
+    hostKeyCandidates(host),
+    // The same clock `expires_utc` is counted from, so the expiry cut the
+    // query applies is the caller's now and not the store's idea of it.
+    Date.now() * 1000 + CHROMIUM_EPOCH_OFFSET_MICROSECONDS,
+  );
+
+  if ('error' in outcome) {
+    return {
+      evidence: 'undetermined',
+      host,
+      ...runningNote,
+      storeRelativePath: found.relative,
+      reason: `The cookie store at ${found.relative} could not be read (${outcome.error}). A store held open by a running browser is the ordinary cause; nothing is concluded from a read that did not happen.${found.alsoNote}`,
+    };
+  }
+
+  const cookies = outcome.rows.map(decodeCookieRow);
+
+  if (cookies.length > 0) {
+    return {
+      evidence: 'session-present',
+      host,
+      ...runningNote,
+      cookies,
+      storeRelativePath: found.relative,
+      ...(found.alsoNote === '' ? {} : { reason: found.alsoNote.trim() }),
+    };
+  }
+
+  // Zero. The same three branches the whole-profile probe has, because the
+  // same measured facts decide them: a live browser has not necessarily
+  // flushed, and nobody asked is not nobody running.
+  if (running === true) {
+    return {
+      evidence: 'undetermined',
+      host,
+      browserRunning: true,
+      cookies,
+      storeRelativePath: found.relative,
+      reason: `The cookie store at ${found.relative} holds no unexpired cookie for ${host}, and a browser is running against this profile. A browser writes its cookies down when it shuts down cleanly, so a zero read while one is live means the store has nothing flushed yet rather than that this site has no session. Close the browser and ask again.${found.alsoNote}`,
+    };
+  }
+
+  if (running === undefined) {
+    return {
+      evidence: 'undetermined',
+      host,
+      cookies,
+      storeRelativePath: found.relative,
+      reason: `The cookie store at ${found.relative} holds no unexpired cookie for ${host}, and nothing established whether a browser is running against this profile. A zero means the store has nothing flushed yet while a browser is live, and means no session for this site is stored once one has exited — so without that answer the count does not distinguish the two.${found.alsoNote}`,
+    };
+  }
+
+  return {
+    evidence: 'no-session-found',
+    host,
+    browserRunning: false,
+    cookies,
+    storeRelativePath: found.relative,
+    reason: `The profile has a cookie store at ${found.relative}, no browser is running against it, and it holds no unexpired cookie for ${host}. That is what a profile with no session for this site looks like — though a site that keeps its session only in local storage would look the same, so this is the absence of evidence rather than evidence of absence.${found.alsoNote}`,
   };
 }

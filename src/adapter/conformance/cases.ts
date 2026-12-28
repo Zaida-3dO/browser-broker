@@ -786,6 +786,40 @@ export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
       rule: 'call.arguments_declared',
     },
   },
+  {
+    name: 'profile_sessions: the signed-in profile is asked about without a lease, and nothing is driven',
+    operation: 'profile_sessions',
+    // **No seed and no key**, the case shape `doctor` carries, and for the
+    // same reason: the question has to be answerable before the caller
+    // holds anything, and being answerable in that state is the whole of
+    // why this is on the surface (§3.19). The subject has no profile
+    // directory, so the answer is the `no-profile` evidence — reported,
+    // not refused — and the fields a caller branches on are checked
+    // against what §3.19 promises rather than merely that something came
+    // back.
+    input: { origin: 'example.com' },
+    expect: {
+      outcome: 'accepted',
+      valueFields: ['origin', 'browser', 'evidence'],
+    },
+  },
+  {
+    name: 'profile_sessions: an argument it does not declare is refused rather than ignored',
+    operation: 'profile_sessions',
+    // **§8.3 requires a refusing case for every operation**, and the name a
+    // caller reaches for first is `browser`: which profile the answer is
+    // about is not a question this tool answers — it answers about the
+    // signed-in browser only, a scope §3.19 states — so an undeclared
+    // `browser` is refused rather than dropped. A call that silently
+    // ignored it would report about one profile while the caller believed
+    // it had named another.
+    input: { origin: 'example.com', browser: 'regular' },
+    expect: {
+      outcome: 'refused',
+      code: 'malformed_call',
+      rule: 'call.arguments_declared',
+    },
+  },
 ];
 
 /**

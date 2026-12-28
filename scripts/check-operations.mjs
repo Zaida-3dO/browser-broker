@@ -790,6 +790,34 @@ export async function runOperationsCheck() {
         `no command-line decision was recorded; ledger: ${events.stdout.trim()}`,
       );
     }
+
+    // ── The keyless per-origin check is answered by the shipped executable ──
+    //
+    // `browser_profile_sessions` (§3.19) is the one operation with no command
+    // line — the CLI route carries a written waiver for it — so the keyed
+    // walk above cannot reach it, and this is where the shipped tool
+    // executable is proved to answer it. **No browser is involved and none
+    // may be**: the check reads a profile off disk, and this scratch
+    // store has no profile directory in it — the setup handshake that would
+    // create one runs on the command-line route, not on the shim's. The
+    // honest answer in that state is the `no-profile` evidence: reported,
+    // not refused, and naming the browser it is about. A build whose service
+    // does not register the operation would answer a refusal instead, and
+    // this fails — which is the same exposure this check exists for, one
+    // operation along.
+    const keyless = await spawnBinary(TOOL_SHIM, [], {
+      env: environment,
+      input: callLine(1, 'browser_profile_sessions', { origin: 'example.com' }),
+    });
+    const keylessAnswer = toolOutcome(parseMessages(keyless.stdout)[0])?.value;
+
+    check(
+      'the tool shim answers the keyless per-origin session check',
+      keyless.code === 0 &&
+        keylessAnswer?.evidence === 'no-profile' &&
+        keylessAnswer?.browser === 'regular',
+      `exit ${String(keyless.code)}; answered ${JSON.stringify(keylessAnswer)}; stdout: ${keyless.stdout.trim()} stderr: ${keyless.stderr.trim()}`,
+    );
   } finally {
     // ── End the browsers this check started ──────────────────────────────
     //

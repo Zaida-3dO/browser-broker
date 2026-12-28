@@ -148,7 +148,7 @@ function callIsError(response: Record<string, unknown> | undefined): unknown {
   return (response?.['result'] as Record<string, unknown> | undefined)?.['isError'];
 }
 
-test('tools/list returns the twelve tools, NAMED', () => {
+test('tools/list returns the thirteen tools, NAMED', () => {
   // Named rather than counted: `MILESTONES.md` records a hollow test that
   // "iterated a list rather than naming its entries, so deleting an entry
   // stayed green". Deleting a tool changes this list and fails here.
@@ -168,6 +168,7 @@ test('tools/list returns the twelve tools, NAMED', () => {
       'browser_download',
       'browser_sign_in',
       'browser_doctor',
+      'browser_profile_sessions',
     ],
   );
 });
@@ -181,11 +182,11 @@ test('every tool has a description, because the description is the only place a 
   }
 });
 
-test('the twelve tools cover every operation but the retired feedback tool, one action each', () => {
-  // Twelve tools, thirteen tool-covered operations: `browser_sign_in` carries
-  // two (`request` and `done`). `feedback` is the one operation with no tool,
-  // on purpose.
-  assert.equal(TOOL_DEFINITIONS.length, 12);
+test('the thirteen tools cover every operation but the retired feedback tool, one action each', () => {
+  // Thirteen tools, fourteen tool-covered operations: `browser_sign_in`
+  // carries two (`request` and `done`). `feedback` is the one operation
+  // with no tool, on purpose.
+  assert.equal(TOOL_DEFINITIONS.length, 13);
   assert.deepEqual(
     [...TOOL_OPERATIONS].sort((a, b) => a.localeCompare(b)),
     OPERATION_NAMES.filter((operation) => operation !== 'feedback').sort((a, b) =>
@@ -783,7 +784,11 @@ test('the whole handshake runs in order and the session still serves tools after
     'responses did not correlate with the requests that caused them',
   );
   const listed = responses[1]?.['result'] as { tools: { name: string }[] };
-  assert.equal(listed.tools.length, 12, 'the twelve tools were not reachable after the handshake');
+  assert.equal(
+    listed.tools.length,
+    13,
+    'the thirteen tools were not reachable after the handshake',
+  );
 });
 
 test('an error response carries the numeric code AND the internal name, on the same message', () => {
@@ -813,7 +818,7 @@ test('an error response carries the numeric code AND the internal name, on the s
  *
  * Asserting it over **every** tool rather than one pins the advertised-vs-
  * enforced match for the entire surface at once, and fails loudly the day a
- * twelfth tool is added without it — which a spot check on a named tool
+ * thirteenth tool is added without it — which a spot check on a named tool
  * could not do.
  */
 test('every advertised inputSchema refuses undeclared arguments', () => {

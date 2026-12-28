@@ -191,10 +191,20 @@ describe('the operations check covers every operation the build registers', () =
     // is specifically about the key being what refuses. It is also not an
     // operation command on this route at all — `broker doctor` is standalone,
     // deliberately, so that it can report on an installation whose store the
-    // service cannot open. The exclusion is spelled as three named operations
-    // rather than as a predicate, so a *fourth* unkeyed operation arriving
-    // later still fails here and has to be thought about.
-    const unkeyed = ['claim', 'feedback', 'doctor'];
+    // service cannot open.
+    //
+    // **`profile_sessions` is the fourth unkeyed operation, and the thought
+    // this rule demands of a fourth is recorded rather than repeated**: it
+    // is keyless by design — the question it answers has to be askable
+    // before the caller holds anything (§3.19) — and it has no command line
+    // at all, the CLI route carrying a written waiver for it. The keyed walk
+    // above therefore cannot reach it on either count. What proves the
+    // shipped executable answers it is the check's own tool-shim assertion:
+    // a fresh scratch store has no profile, and `no-profile` is the honest
+    // answer there — reported, not refused. The exclusion is spelled as four
+    // named operations rather than as a predicate, so a *fifth* unkeyed
+    // operation arriving later still fails here and has to be thought about.
+    const unkeyed = ['claim', 'feedback', 'doctor', 'profile_sessions'];
     const expected = OPERATION_NAMES.filter((name) => !unkeyed.includes(name));
 
     assert.deepEqual(

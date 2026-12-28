@@ -44,7 +44,7 @@ with it, and the browsers outlive any one of them.
 
 ## Surfaces
 
-The rules live in one service layer, and every surface is a thin adapter over it: **twelve tools**,
+The rules live in one service layer, and every surface is a thin adapter over it: **thirteen tools**,
 served by the caller's own spawned process, and a `broker` command line that runs the same logic in
 the process you typed it in. A shared conformance suite asserts that the same operation and the same
 refusal happen on both.
@@ -245,10 +245,10 @@ process using the file to sit on one host.
 
 ### Pointing a client at the tools
 
-The twelve tools are served over standard input and output by `src/bin/broker-tool.ts`, which speaks
+The thirteen tools are served over standard input and output by `src/bin/broker-tool.ts`, which speaks
 [the Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18) — revision
 `2025-06-18`, with `2025-03-26` accepted for a client that asks for it. A client spawns that file,
-opens with `initialize`, and the twelve tools are listed to it.
+opens with `initialize`, and the thirteen tools are listed to it.
 
 Most clients read a JSON file naming the servers they may spawn. The block is the same shape in all
 of them; put it in whichever file yours reads — commonly `.mcp.json` in a project, or the client's
@@ -319,7 +319,7 @@ printf '%s\n' \
 
 The first response carries the negotiated `protocolVersion`, the server's `capabilities` and its
 `serverInfo`; the second message is a notification and is deliberately not answered; the third lists
-the twelve tools. A client that gets that far will work.
+the thirteen tools. A client that gets that far will work.
 
 ## First run
 
@@ -427,7 +427,7 @@ or this repository's own Playwright MCP tooling; see the script's own SAFETY sec
 ## Status
 
 **Shipped, not under construction.** The package is published at `0.4.0`: the store, the executable,
-the pipeline and the arbitration surface — claim, queue, lease expiry, the twelve-tool MCP surface and
+the pipeline and the arbitration surface — claim, queue, lease expiry, the thirteen-tool MCP surface and
 its CLI parity — are all in place and covered by the test suite this repository runs in CI, not just
 planned. Usage is measured, not assumed: `SCHEMA.md` and `DECISIONS.md` cite counts pulled from 2,007
 real session transcripts (resize alone: 578 calls across 140 sessions) rather than a guess at which

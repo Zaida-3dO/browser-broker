@@ -253,8 +253,12 @@ export const CLI_COMMAND_WAIVERS: readonly { readonly command: string; readonly 
  * reason each is absent.
  *
  * §5.3: every §3 operation that goes through the service has a command, so
- * parity is real rather than claimed. The one entry below is not a hole in
- * that — the command exists and a person runs it daily.
+ * parity is real rather than claimed. The two entries below are each an
+ * accounted-for exception rather than a hole: `doctor`'s command exists and
+ * a person runs it daily — it is standalone rather than an operation command
+ * — and `profile_sessions` has no command at all, because the question it
+ * answers is the agent surface's pre-navigation question and the command
+ * line's whole-profile answer stays `broker doctor`'s sign-in row (§3.19).
  */
 export const CLI_OPERATION_WAIVERS: readonly OperationWaiver[] = [
   {
@@ -271,6 +275,18 @@ export const CLI_OPERATION_WAIVERS: readonly OperationWaiver[] = [
       '(`isWriteOperation`), so the rule forbidding a write route from waiving a write operation ' +
       'is not being sidestepped. Both routes run the same `runDoctor`, so the parity the suite ' +
       'is protecting holds in substance — one implementation, two renderings.',
+  },
+  {
+    operation: 'profile_sessions',
+    reason:
+      'The one operation with no command, and the reason is the question: it answers the agent ' +
+      'surface’s pre-navigation check — does the signed-in profile hold a live session for this ' +
+      'site — which a caller asks before it holds a lease (§3.19). The command line’s ' +
+      'whole-profile answer stays `broker doctor`’s sign-in row, and a per-origin command would ' +
+      'be a second door for a question the report already carries for a person. It is a read ' +
+      '(`isWriteOperation`), so this does not touch the rule forbidding a write route from ' +
+      'waiving a write operation; the tool route offers it, and the conformance suite drives it ' +
+      'there.',
   },
 ];
 

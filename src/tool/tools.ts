@@ -2,13 +2,13 @@ import { OPERATION_NAMES, type OperationName } from '../adapter/operations.ts';
 import { BROWSER_CHOICE_GUIDANCE, PAGE_ACTIONS } from '../browser/driver.ts';
 
 /**
- * The twelve tools, their descriptions, and their argument schemas.
+ * The thirteen tools, their descriptions, and their argument schemas.
  *
  * ── Surface area is a standing tax, and this file is where it is paid ────
  *
  * `SCHEMA.md` §3.1 opens with it: every description here sits in a connected
  * session's context **on every turn**, whether or not anything calls the
- * tool. Twelve descriptions is the whole agent-facing documentation of this
+ * tool. Thirteen descriptions is the whole agent-facing documentation of this
  * service and it is also a per-turn cost on every session, so each one is
  * written to be the shortest text that still prevents a wrong call.
  *
@@ -21,6 +21,18 @@ import { BROWSER_CHOICE_GUIDANCE, PAGE_ACTIONS } from '../browser/driver.ts';
  * most likely to be stuck is the one that cannot reach the remedy — or even
  * the diagnosis. Being able to read *why* is what turns "the browser is
  * broken" into a sentence a person can act on.
+ *
+ * **`browser_profile_sessions` pays the same tax and owes the same
+ * argument** (§3.19 carries it in full). It is the second tool here that
+ * reads and does not write, and the second that needs no lease — and it is
+ * admissible for the same kind of reason: **the question has to be asked
+ * before the caller holds anything.** *Is this profile signed in to this
+ * site?* has to be answered **before** navigating, because navigating a
+ * stale profile is what wipes the leftovers; by the time a lease exists the
+ * caller is one call from the thing it was avoiding, and the read that
+ * answers the question from the live browser needs exactly that lease. So
+ * the check reads the profile's cookie store off disk — names, hosts,
+ * expiries, flags, **never values** — starts no browser and takes no lock.
  *
  * **The description is the only place a calling agent reliably reads.** Not
  * `SCHEMA.md`, not a wiki, not a refusal it has not hit yet. So where a fact
@@ -278,7 +290,11 @@ export interface ToolDefinition {
   readonly arguments: readonly ToolArgument[];
 }
 
-/** Every tool takes the key except the first, the last two (§3.1). */
+/**
+ * Every tool takes the key except the first and the two keyless readers at
+ * the end — `browser_doctor` and `browser_profile_sessions` (§3.1, §3.17,
+ * §3.19). `browser_status` is the one place the key is optional (§3.3).
+ */
 const LEASE_KEY: ToolArgument = {
   name: 'lease_key',
   type: 'string',
@@ -337,7 +353,7 @@ const OPTIONAL_LEASE_KEY: ToolArgument = {
 };
 
 /**
- * The twelve, in §3.1's order.
+ * The thirteen, in §3.1's order.
  *
  * The list is data rather than a switch statement for the same reason the
  * command table is: the conformance driver reads it to translate a neutral
@@ -870,6 +886,39 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       'need this is the one that cannot get a working tab. It only looks. Fixing anything it ' +
       'finds is a command a person runs, and the report names which one.',
     arguments: [],
+  },
+  {
+    name: 'browser_profile_sessions',
+    operation: 'profile_sessions',
+    // **The second tool on the surface that reads and does not write**, and
+    // the second that needs no lease. The argument it owes for that is the
+    // one `browser_doctor` made (§3.17), and §3.19 carries it in full,
+    // including the `site`-argument-on-`browser_doctor` shape that was
+    // weighed and rejected. What makes it admissible is the same kind of
+    // condition: **the question has to be asked before the caller holds
+    // anything** — navigating a stale profile is what wipes the leftovers,
+    // so the check that answers it cannot sit behind a lease, and cannot
+    // launch the browser that would take the profile's lock.
+    description:
+      'Does the signed-in browser’s profile hold a live session for a site? Ask this BEFORE ' +
+      'navigating: navigating a stale profile wipes the leftovers, and this is what tells you ' +
+      'not to. No lease needed, no browser started, nothing written — it reads the profile’s ' +
+      'cookie store off disk and answers with the cookies the browser would send to that host ' +
+      '(names, hosts, expiries, flags — never values) and the evidence verdict. A running ' +
+      'browser holds the store locked, so the answer is then undetermined: close it and ask ' +
+      'again. Answers for the signed-in browser only.',
+    arguments: [
+      {
+        name: 'origin',
+        type: 'string',
+        required: true,
+        description:
+          'The site to ask about: a hostname (example.com) or an http(s) address — a port, ' +
+          'path or query is dropped, because a cookie is keyed by host. Counted are the ' +
+          'cookies the browser would send to this host: its own, plus the domain cookies set ' +
+          'for it or for any domain under it.',
+      },
+    ],
   },
 ];
 

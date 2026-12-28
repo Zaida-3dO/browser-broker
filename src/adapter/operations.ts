@@ -21,14 +21,17 @@
  */
 
 /**
- * The fourteen operations of `SCHEMA.md` §3.1, in the order it lists them.
+ * The fifteen operations of `SCHEMA.md` §3.1, in the order it lists them.
  *
- * Thirteen of them are tools with a command each (§5.3). The diff rides on
- * `capture` as an argument rather than being an operation of its own (§3.11),
- * and the two removed tools are absent rather than deprecated (§3.1) —
- * `browser_compare` folded into capture, and `browser_tab_close` deleted
- * outright because it produced a lease owning nothing while still consuming
- * budget.
+ * Fourteen of them sit under a tool — thirteen tools, `browser_sign_in`
+ * carrying two operations. Thirteen have a command of their own (§5.3);
+ * `doctor` has a standalone one, and the fifteenth, `profile_sessions`, has
+ * no command at all — the section below is where that is accounted for. The
+ * diff rides on `capture` as an argument rather than being an operation of
+ * its own (§3.11), and the two removed tools are absent rather than
+ * deprecated (§3.1) — `browser_compare` folded into capture, and
+ * `browser_tab_close` deleted outright because it produced a lease owning
+ * nothing while still consuming budget.
  *
  * ── The fourteenth is `doctor`, and it is the first that does not write ──
  *
@@ -46,6 +49,21 @@
  * rather than a preference — see §3.13, which names reaping and restarting in
  * the same breath and puts all three on the administrative surface (§4.3).
  * Diagnosis is admissible precisely and only because it is read-only.
+ *
+ * ── The fifteenth is `profile_sessions`, the second that does not write ──
+ *
+ * It is here for the condition `doctor`'s own argument names (§3.17), and
+ * §3.19 carries it in full: the question it answers — *does this profile
+ * hold a live session for this site* — has to be asked **before** the caller
+ * holds a lease, because navigating a stale profile is what wipes the
+ * leftovers. It reads the profile's cookie store off disk, starts no browser
+ * and writes nothing, so `arbitration.no_read_only_path` (§7.3) is untouched
+ * by it exactly as it is by `doctor`: this is not an arbitration path.
+ *
+ * **It is the one operation with no command**, and the CLI route carries a
+ * written waiver for that rather than leaving it quiet: the question is the
+ * agent surface's pre-navigation question, and the command line's
+ * whole-profile answer stays `broker doctor`'s sign-in row (§5.3, §5.5).
  *
  * ── Why the twelfth and thirteenth are two names rather than one ────────
  *
@@ -82,6 +100,7 @@ export const OPERATION_NAMES = [
   'sign_in',
   'sign_in_done',
   'doctor',
+  'profile_sessions',
 ] as const;
 
 /** One operation, named. */
@@ -118,13 +137,14 @@ const WRITE_OPERATIONS: ReadonlySet<OperationName> = new Set<OperationName>([
   // each appends a ledger row, and each renews the lease that called it.
   'sign_in',
   'sign_in_done',
-  // **`doctor` is deliberately absent**, and its absence is the whole of what
-  // makes it admissible on the agent surface. See below.
+  // **`doctor` and `profile_sessions` are deliberately absent**, and their
+  // absence is the whole of what makes them admissible on the agent surface.
+  // See below.
 ]);
 
 /**
- * Every *arbitration* operation writes, and `doctor` is the one that is not
- * an arbitration operation.
+ * Every *arbitration* operation writes, and `doctor` and `profile_sessions`
+ * are the two that are not arbitration operations at all.
  *
  * `SCHEMA.md` §7.1 `arbitration.writes`: *"every arbitration path declares its
  * intent to write when it opens its transaction, and every one of them does
@@ -137,27 +157,29 @@ const WRITE_OPERATIONS: ReadonlySet<OperationName> = new Set<OperationName>([
  * ── Why this is a predicate and not a constant ──────────────────────────
  *
  * This is a predicate rather than a constant `true` because *an operation
- * that genuinely reads is a thing this list may hold*, and `doctor` is that
- * operation — a function returning `true` unconditionally would be a rule
- * nobody could ever see fail. It runs `runDoctor`
- * (`src/doctor/report.ts`), which **never opens the arbitration transaction
- * at all**: no registered handler, no sweep, no ledger row, no lease renewal,
- * and no browser is launched or attached to. So
- * `arbitration.no_read_only_path` (§7.3) is untouched by it — that rule says
- * no *arbitration path* answers without writing, and this is not one. The
+ * that genuinely reads is a thing this list may hold*, and those two are the
+ * operations — a function returning `true` unconditionally would be a rule
+ * nobody could ever see fail. `doctor` runs `runDoctor`
+ * (`src/doctor/report.ts`), and `profile_sessions` runs the per-origin read
+ * in `src/doctor/session.ts` (§3.19); **neither ever opens the arbitration
+ * transaction**: no registered handler, no sweep, no ledger row, no lease
+ * renewal, and no browser is launched or attached to. So
+ * `arbitration.no_read_only_path` (§7.3) is untouched by them — that rule says
+ * no *arbitration path* answers without writing, and these are not one. The
  * rule would be breached by a status that skipped the sweep, which is the
  * "well-intentioned optimisation" it names, and nothing here does that.
  *
- * **The one write it does make, stated rather than glossed**, because a claim
- * of "reads nothing" that is not literally true is worse than a precise one:
- * `checkRootWritable` writes a probe file into the artifact and profile roots
- * and removes it in a `finally`. That is how it answers *"is this directory
- * writable"*, which cannot be answered without trying. It touches no browser,
- * no tab, no lease and no other caller's state, and it is a check on the
- * service's own directories. The category this predicate feeds is about
- * operations that change what a **later caller can observe**, and a probe
- * file that is created and removed within one call changes nothing anybody
- * can observe.
+ * **The one write `doctor` does make, stated rather than glossed**, because a
+ * claim of "reads nothing" that is not literally true is worse than a precise
+ * one: `checkRootWritable` writes a probe file into the artifact and profile
+ * roots and removes it in a `finally`. That is how it answers *"is this
+ * directory writable"*, which cannot be answered without trying. It touches
+ * no browser, no tab, no lease and no other caller's state, and it is a check
+ * on the service's own directories. `profile_sessions` makes no write at
+ * all — not even a probe: it opens the cookie store **read-only** and reads
+ * metadata columns, so the only thing it can change is nothing. The category
+ * this predicate feeds is about operations that change what a **later caller
+ * can observe**, and neither of these does.
  */
 export function isWriteOperation(operation: OperationName): boolean {
   return WRITE_OPERATIONS.has(operation);
