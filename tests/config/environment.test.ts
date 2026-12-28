@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -41,6 +42,54 @@ test('a variable that is set and valid is used', () => {
     platform: 'linux',
   });
   assert.equal(environment.databasePath, path.resolve(chosen));
+});
+
+test('a relative value resolves against the working directory — which is why a remote environment must be absolute', () => {
+  // The one place the service reads the process's working directory: a path
+  // variable set to a RELATIVE value is resolved with `path.resolve` against
+  // `process.cwd()` at the moment it is read. Nothing else in the
+  // configuration depends on where the process was started.
+  //
+  // This is the evidence behind the remote-spawn design's requirement that a
+  // remote environment carry absolute paths (`DECISIONS.md` §13t): the same
+  // relative value means a different place depending on where the process
+  // was started, and a spawn that crosses a transport starts wherever the
+  // transport starts it. Pinned here by moving the process's own working
+  // directory — the cwd is the one input to this behaviour that a unit test
+  // cannot otherwise control, and the spawned case in
+  // `tests/tool/spawned.test.ts` proves the service reads nothing else.
+  const first = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-relative-a-'));
+  const second = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-relative-b-'));
+  const previous = process.cwd();
+  try {
+    process.chdir(first);
+    const here = process.cwd();
+    const inFirst = readEnvironment({
+      env: { BROKER_DB: 'store.db' },
+      homedir: home,
+      platform: 'linux',
+    });
+    // Resolved against the directory the process is in — not the home
+    // directory, not the platform default, and not any base a caller could
+    // supply, because there is none.
+    assert.equal(inFirst.databasePath, path.join(here, 'store.db'));
+
+    process.chdir(second);
+    const elsewhere = process.cwd();
+    const inSecond = readEnvironment({
+      env: { BROKER_DB: 'store.db' },
+      homedir: home,
+      platform: 'linux',
+    });
+    // The same value, a different answer: this is the dependency, shown
+    // rather than asserted — two directories, one variable, two stores.
+    assert.equal(inSecond.databasePath, path.join(elsewhere, 'store.db'));
+    assert.notEqual(inFirst.databasePath, inSecond.databasePath);
+  } finally {
+    process.chdir(previous);
+    fs.rmSync(first, { recursive: true, force: true });
+    fs.rmSync(second, { recursive: true, force: true });
+  }
 });
 
 test('a variable set to an empty value refuses to start, naming the variable', () => {

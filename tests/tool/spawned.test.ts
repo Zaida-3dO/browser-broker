@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -689,4 +689,92 @@ test('a call carrying ONLY DECLARED ARGUMENTS still reaches the service, over th
     'key.valid',
     `a call using only declared names did not reach the service: ${line}`,
   );
+});
+
+/**
+ * ── Why this case is in a file that says not to add cases ───────────────
+ *
+ * The property under test is the **shape of the process itself** — the
+ * working directory it is spawned into, and the environment it is given —
+ * and neither is observable in process: the parity matrix runs inside the
+ * test runner's own cwd and its own environment, which is the same-machine
+ * assumption this case exists to remove. Only a real spawn can be started
+ * from somewhere else, inheriting nothing.
+ *
+ * The shape is the one a remote spawn arrives in: the service runs on the
+ * person's device and its stdio crosses an ssh transport the two machines
+ * already have (`DECISIONS.md` §13t). An ssh session forwards neither the
+ * caller's environment nor the caller's working directory, so the broker
+ * must start — and serve — from whatever cwd the transport hands it, on
+ * only the environment it was explicitly given. This case proves the
+ * service reads nothing else. The companion test in
+ * `tests/config/environment.test.ts` pins the one cwd dependency that does
+ * exist — a *relative* configuration value resolves against the cwd —
+ * which is why a remote environment must carry absolute paths.
+ *
+ * The single change that breaks this test: making any part of startup read
+ * the cwd or an inherited variable — a relative default resolved against
+ * cwd, a configuration value taken from a variable this environment does
+ * not carry.
+ */
+test('A SPAWNED SESSION FROM A FOREIGN CWD AND AN EXPLICIT ENV SERVES AND EXITS — the shape a remote spawn arrives in', async () => {
+  // The store directory and the working directory are two different fresh
+  // directories, so both halves are observable: the store lands where the
+  // environment said, and the working directory carries nothing.
+  const root = mkdtempSync(path.join(tmpdir(), 'broker-remote-spawn-'));
+  const cwd = mkdtempSync(path.join(tmpdir(), 'broker-remote-cwd-'));
+  try {
+    const child = spawn(process.execPath, [shim], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Foreign on purpose: the service must not care where it was started.
+      cwd,
+      // Minimal on purpose: nothing inherited from the caller — only the
+      // three roots the service is told about, all absolute, which is the
+      // shape the remote-spawn design requires of an environment.
+      env: {
+        BROKER_DB: path.join(root, 'broker.db'),
+        BROKER_ARTIFACTS_ROOT: path.join(root, 'artefacts'),
+        BROKER_PROFILE_ROOT: path.join(root, 'profiles'),
+      },
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString('utf8')));
+    const closed = new Promise<number | null>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', resolve);
+    });
+    child.stdin.write(`${JSON.stringify({ id: 1, method: 'tools/list' })}\n`);
+    child.stdin.end();
+    const code = await closed;
+
+    assert.equal(code, 0, `the session did not exit cleanly from a foreign cwd: ${err}`);
+
+    // It served: the tools came back over the real pipe, from a process
+    // that inherited nothing and was started nowhere near this test.
+    const [line] = out.trim().split('\n');
+    assert.ok(line !== undefined, 'no reply from a foreign-cwd spawn');
+    const response = JSON.parse(line) as { id?: number; result?: { tools?: unknown[] } };
+    assert.equal(response.id, 1);
+    assert.equal(response.result?.tools?.length, 13);
+
+    // The store landed where the environment said — not under the cwd the
+    // process was started in, and not under the platform default it would
+    // have used had the variable been dropped.
+    assert.ok(
+      existsSync(path.join(root, 'broker.db')),
+      'the store did not land at the path the explicit environment named',
+    );
+    // And the foreign cwd carries nothing: the service neither writes
+    // there nor needs anything from there.
+    assert.deepEqual(
+      readdirSync(cwd),
+      [],
+      `the service wrote into the working directory it was spawned into: ${readdirSync(cwd).join(', ')}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
