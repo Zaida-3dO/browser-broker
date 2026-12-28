@@ -460,8 +460,8 @@ test('a selector passed as a reference is refused before the driver is asked', a
         !/stale/i.test(error.message),
     );
 
-    // Stated as the requirement, not as the failure: the phrasing this
-    // replaces read as the opposite of what the assertion checks.
+    // Stated as the requirement, not as the failure: a failure-state message
+    // here reads as the opposite of what the assertion checks.
     assert.deepEqual(
       driver.calls,
       [],

@@ -418,18 +418,20 @@ export function readOperationsStatus(db: Database, options: StatusOptions = {}):
     liveTabs: liveTabsByBrowser.get(row.id) ?? 0,
   }));
 
-  // **Refused AND still waiting** — the state predicate is deliberate, and
-  // it is the half of the query this line used to be missing.
+  // **Refused AND still waiting** — both halves of the predicate are
+  // deliberate.
   //
   // The list answers *"which pages might still be open with no lease owning
-  // them"*, which is what the report's section says in words. A row a browser
-  // refused (`close_failed = 1`) but which has since been **settled** — the
-  // automatic drain on a release, or a reconcile, asked the browser what it
-  // has open and the page was not there — describes a page that is gone, and
-  // listing it forever is the same overstatement the doctor check's severity
-  // split removes: a floor that never empties sends a reader hunting pages
-  // that were confirmed gone. The drain is what makes this reachable in
-  // ordinary operation, so the query states the state it means.
+  // them"*, which is what the report's section says in words. The flag alone
+  // answers a different question — *which pages were once refused* — and a
+  // row a browser refused (`close_failed = 1`) but which has since been
+  // **settled** (the automatic drain on a release, or a reconcile, asked the
+  // browser what it has open and the page was not there) describes a page
+  // that is gone: listing it forever is the same overstatement the doctor
+  // check's severity split removes — a floor that never empties, sending a
+  // reader hunting pages that were confirmed gone. The drain is what makes
+  // the settled-and-refused row reachable in ordinary operation, so the query
+  // states the state it means.
   //
   // The record that a close was once refused is not lost by this: it lives in
   // the ledger, which keeps every answer as it was given.
