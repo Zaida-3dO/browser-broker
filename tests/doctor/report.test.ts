@@ -289,6 +289,28 @@ describe('the doctor report', () => {
     }
     await Promise.resolve();
   });
+
+  it('says which machine it ran on — the hostname, and nothing more', async () => {
+    // The report answers *what it examined* with the store's location; this
+    // is the sibling that answers *where* (§13t). The value is the host's
+    // hostname — a hint a caller can compare against the machine it meant
+    // to reach. It is not an identity: it may differ from any name a person
+    // has given a device, and it carries no path and no username, so the
+    // assertion is the hostname itself and nowhere else.
+    const temp = makeTempStore();
+    try {
+      const report = runDoctor(temp.environment, undefined);
+      assert.equal(report.runningOn, os.hostname());
+      const lines = formatReport(report).join('\n');
+      assert.ok(
+        lines.includes(`running on: ${os.hostname()}`),
+        'the report did not say which machine it ran on',
+      );
+    } finally {
+      temp.remove();
+    }
+    await Promise.resolve();
+  });
 });
 
 describe('reading the discovery records out of the store', () => {

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 
 import type { Database } from 'better-sqlite3';
 
@@ -91,6 +92,16 @@ export interface DoctorReport {
   readonly exitCode: number;
   /** Where the store is, echoed once so the report says what it examined. */
   readonly storeLocation: string;
+  /**
+   * Which machine the report ran on — the host's hostname and nothing more.
+   *
+   * The sibling of {@link DoctorReport.storeLocation}: that answers *what
+   * was examined*, this answers *where*. It is a **hint, not an identity** —
+   * it may differ from any name a person has given a device, and it carries
+   * no path and no username. Its use is comparison: a caller that meant to
+   * reach one machine can see which one answered (`DECISIONS.md` §13t).
+   */
+  readonly runningOn: string;
 }
 
 /**
@@ -290,6 +301,7 @@ export function runDoctor(
     checks,
     exitCode: exitCodeFor(checks),
     storeLocation: environment.databasePath,
+    runningOn: os.hostname(),
   };
 }
 
@@ -405,7 +417,10 @@ const SYMBOL: Record<string, string> = { ok: 'ok  ', failed: 'FAIL', unknown: '-
  * answer and names which group failed.
  */
 export function formatReport(report: DoctorReport): readonly string[] {
-  const lines: string[] = [`store: ${report.storeLocation}`, ''];
+  // The two header facts say what the report is about and where it ran: the
+  // store's location, and the host's hostname — a hint for a caller that
+  // meant to reach one machine and can see which one answered (§13t).
+  const lines: string[] = [`store: ${report.storeLocation}`, `running on: ${report.runningOn}`, ''];
 
   for (const check of report.checks) {
     lines.push(`[${SYMBOL[check.status] ?? '?   '}] ${check.title}`);
