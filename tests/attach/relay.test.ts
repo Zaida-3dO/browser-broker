@@ -190,6 +190,99 @@ test('a configured token rides the connect URL only — the door admits without 
   }
 });
 
+test('two bridges carrying the same extension id never meet — each admits its own, and neither sees the other', async () => {
+  // The claim the lifted cap rests on (`DECISIONS.md` §13s), proved rather
+  // than asserted: the extension id is not a uniqueness key across relays.
+  // Every attached session binds its own loopback port with its own
+  // per-lease uuid paths, and the Origin check belongs to the relay, not to
+  // the id — so two profiles carrying the same id (one extension directory
+  // loaded into both) each reach their own relay, and a session on one
+  // never touches the other. A build that treated the id as a global key
+  // would have refused the second extension below.
+  const bridgeA = await connect({ clientName: 'first', extensionId: EXTENSION_ID });
+  const bridgeB = await connect({ clientName: 'second', extensionId: EXTENSION_ID });
+  try {
+    // The isolation is structural before it is behavioural: different
+    // ports, different uuid paths, different connect URLs.
+    assert.notEqual(bridgeA.extensionEndpoint, bridgeB.extensionEndpoint);
+    assert.notEqual(bridgeA.cdpEndpoint, bridgeB.cdpEndpoint);
+    assert.notEqual(bridgeA.connectUrl(), bridgeB.connectUrl());
+
+    const seenA: string[] = [];
+    const seenB: string[] = [];
+    startListeners(bridgeA, seenA);
+    startListeners(bridgeB, seenB);
+
+    // Both extensions — the same id, the same Origin — are admitted, each
+    // by its own relay.
+    const extA = await FakeExtension.connect(bridgeA.extensionEndpoint, {
+      origin: EXTENSION_ORIGIN,
+    });
+    const extB = await FakeExtension.connect(bridgeB.extensionEndpoint, {
+      origin: EXTENSION_ORIGIN,
+    });
+    assert.equal(bridgeA.extensionConnected(), true, 'the first relay refused its own extension');
+    assert.equal(bridgeB.extensionConnected(), true, 'the second relay refused its own extension');
+    assert.deepEqual(seenA, ['extensionConnected']);
+    assert.deepEqual(seenB, ['extensionConnected']);
+
+    // Traffic proves the separation, not just the admission: a CDP client
+    // on the FIRST bridge opens a tab, and it is the first extension that
+    // is asked and the first mirror that grows.
+    const ws = await connectWebSocket(bridgeA.cdpEndpoint, {});
+    try {
+      const waiting = new Map<number, (message: Record<string, unknown>) => void>();
+      ws.onMessage = (text) => {
+        const message = JSON.parse(text) as Record<string, unknown>;
+        const at = waiting.get(message.id as number);
+        if (at !== undefined) {
+          waiting.delete(message.id as number);
+          at(message);
+        }
+      };
+      const asked = new Promise<Record<string, unknown>>((resolve) => waiting.set(1, resolve));
+      ws.send(
+        JSON.stringify({
+          id: 1,
+          method: 'Target.createTarget',
+          params: { url: 'https://example.com/one' },
+        }),
+      );
+      const reply = await asked;
+      assert.equal(reply.error, undefined, 'the first bridge refused its own CDP command');
+    } finally {
+      ws.close();
+    }
+
+    assert.equal(bridgeA.tabs().length, 1, "the first session's tab never reached its own mirror");
+    assert.equal(
+      bridgeB.tabs().length,
+      0,
+      "the second session's mirror grew a tab from the first session",
+    );
+    assert.ok(
+      extA.calls.some((call) => call.method === 'chrome.tabs.create'),
+      'the first extension was never asked for the tab',
+    );
+    assert.equal(extB.calls.length, 0, 'the second extension was asked by the first session');
+
+    // The impostor rule belongs to the relay too, not to the shared id: a
+    // different extension's Origin is refused by the first bridge while the
+    // second bridge's real extension stays connected.
+    const impostor = await statusCodeOf(bridgeA.extensionEndpoint, {
+      Origin: 'chrome-extension://pppppppppppppppppppppppppppppppp',
+    });
+    assert.equal(impostor, 403);
+    assert.equal(bridgeB.extensionConnected(), true, 'the impostor attempt ended the other bridge');
+
+    extA.close();
+    extB.close();
+  } finally {
+    bridgeA.close('test over');
+    bridgeB.close('test over');
+  }
+});
+
 test('cookie- and storage-writing commands are refused by name at the door, and the extension never sees them', async () => {
   // §7.1 `attached.no_cookie_write` (§13n). The relay forwards every CDP
   // method it is not told otherwise about, so the read-only promise has to

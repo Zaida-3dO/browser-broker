@@ -104,6 +104,66 @@ test('the configured name of an attached browser claims it exactly', async () =>
   );
 });
 
+test('two attached names each claim their own browser, and the kind word reaches the first', async () => {
+  // §13s: the cap lifted to three, so a caller picks between two attached
+  // browsers by name exactly as between two signed-in ones. The kind word
+  // still resolves to the **first** configured name — the order is
+  // load-bearing, exactly as it is for the two launched lists.
+  await withBroker(
+    async ({ broker, readCommitted }) => {
+      const first = await broker.claim({
+        sessionId: 'session-a',
+        browser: 'desktop',
+        purpose: 'the first attached browser by name',
+      });
+      assert.equal(first.outcome, 'granted');
+
+      const second = await broker.claim({
+        sessionId: 'session-b',
+        browser: 'laptop',
+        purpose: 'the second attached browser by name',
+      });
+      assert.equal(second.outcome, 'granted');
+
+      const byKind = await broker.claim({
+        sessionId: 'session-c',
+        browser: 'attached',
+        purpose: 'the kind word with two attached names configured',
+      });
+      assert.equal(byKind.outcome, 'granted');
+
+      const claims = readCommitted<{ session_id: string; browser_id: string }>(
+        'SELECT session_id, browser_id FROM claims ORDER BY arrival',
+      );
+      assert.deepEqual(
+        claims.map((row) => [row.session_id, row.browser_id]),
+        [
+          ['session-a', 'desktop'],
+          ['session-b', 'laptop'],
+          ['session-c', 'desktop'],
+        ],
+      );
+      // Each name got its own row, and the kind comes from the list the
+      // name was found in — both attached, neither borrowed from the other.
+      // The query names the two ids because the schema seeds the two default
+      // names, and the question is what these two became.
+      assert.deepEqual(
+        readCommitted<{ id: string; kind: string }>(
+          "SELECT id, kind FROM browsers WHERE id IN ('desktop', 'laptop') ORDER BY id",
+        ),
+        [
+          { id: 'desktop', kind: 'attached' },
+          { id: 'laptop', kind: 'attached' },
+        ],
+      );
+    },
+    {
+      attachedBrowsers: ['desktop', 'laptop'],
+      attachedExtensionId: 'abcdefghijklmnopabcdefghijklmnop',
+    },
+  );
+});
+
 test('an UNSTATED claim never lands on the attached browser', async () => {
   // The named test of §13n's boundary. The attached name sits in the same
   // store, is configured, and is grantable — and the default must walk past
@@ -581,6 +641,55 @@ test('an attached browser with no configured binary is refused at the claim with
           `no binary is configured for "${browser}" to open its connect page`,
         );
       },
+    },
+  );
+});
+
+test('the per-browser cap is per attached browser: filling one leaves the other grantable', async () => {
+  // The cap the lifted cap made two of (§13s): each attached browser counts
+  // its own live-plus-waiting places, so a full `desktop` says nothing about
+  // `laptop` — the generalisation of "the cap does not touch a different
+  // browser" from a different KIND to a different attached NAME.
+  await withBroker(
+    async ({ broker, readCommitted }) => {
+      const first = await broker.claim({
+        sessionId: 'session-a',
+        browser: 'desktop',
+        purpose: 'filling the first attached browser to its cap',
+      });
+      assert.equal(first.outcome, 'granted');
+
+      await assert.rejects(
+        broker.claim({
+          sessionId: 'session-b',
+          browser: 'desktop',
+          purpose: 'the second claim against a browser already at its cap',
+        }),
+        (error: unknown) => error instanceof CallRefusal && error.code === 'attached_full',
+      );
+
+      // The second attached browser is a different browser: its own cap,
+      // its own count, unaffected by the first's.
+      const other = await broker.claim({
+        sessionId: 'session-c',
+        browser: 'laptop',
+        purpose: 'the second attached browser with its own cap free',
+      });
+      assert.equal(other.outcome, 'granted');
+
+      // The physical half: the refused claim wrote nothing. The desktop
+      // count is the one granted place, and the refused session has no row.
+      assert.deepEqual(
+        readCommitted<{ session_id: string }>(
+          "SELECT session_id FROM claims WHERE browser_id = 'desktop'",
+        ),
+        [{ session_id: 'session-a' }],
+      );
+    },
+    {
+      attachedBrowsers: ['desktop', 'laptop'],
+      attachedExtensionId: 'abcdefghijklmnopabcdefghijklmnop',
+      attachedTabs: 1,
     },
   );
 });

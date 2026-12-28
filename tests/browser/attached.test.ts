@@ -263,6 +263,49 @@ test('the open shows the connect page exactly once before it waits, and the URL 
   assert.equal(request.token, undefined);
 });
 
+test('the configured profile directory rides to the connect launch, and unset leaves it off', async () => {
+  // `DECISIONS.md` §13s: which profile of his browser the connect page
+  // opens in is configuration's to say. The launcher turns the value into
+  // `--profile-directory` (pinned in `connect-launcher.test.ts`); this is
+  // the half that carries it from the session options to the launch — and
+  // the absence half, because an unset profile is the browser's own default
+  // and not an invented one.
+  const launched: { profileDirectory?: string }[] = [];
+  await openAttachedSession({
+    browser: BROWSER,
+    clientName: 'attached test',
+    extensionId: EXTENSION_ID,
+    browserPath: 'the-configured-binary',
+    profileDirectory: 'Profile 1',
+    launchConnectPage: (request) => {
+      launched.push(request);
+    },
+    connectTimeoutMs: 300,
+  }).then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  assert.equal(launched.length, 1, 'the connect page opened exactly once');
+  assert.equal(launched[0]?.profileDirectory, 'Profile 1');
+
+  const unset: { profileDirectory?: string }[] = [];
+  await openAttachedSession({
+    browser: BROWSER,
+    clientName: 'attached test',
+    extensionId: EXTENSION_ID,
+    browserPath: 'the-configured-binary',
+    launchConnectPage: (request) => {
+      unset.push(request);
+    },
+    connectTimeoutMs: 300,
+  }).then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  assert.equal(unset.length, 1);
+  assert.equal(unset[0]?.profileDirectory, undefined);
+});
+
 test('a configured token rides the connect URL, permits the background open, and never reaches the log', async () => {
   const log: string[] = [];
   const launched: { connectUrl: string; token?: string; background?: boolean }[] = [];

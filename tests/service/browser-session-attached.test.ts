@@ -154,6 +154,9 @@ test('an attached browser is opened by the opener, and the driver is never asked
     // relay's random endpoint to the extension. Without this line the
     // doctor's binary check checks a value nothing uses.
     assert.equal(options.browserPath, 'the-configured-binary');
+    // No profile directory configured: none rides along, and the browser's
+    // own default profile is what the connect page opens in (§13s).
+    assert.equal(options.profileDirectory, undefined);
 
     // **The physical half: adoption never ran.** No launch, no attach, and
     // nothing recorded in the store about a process this service does not
@@ -167,6 +170,74 @@ test('an attached browser is opened by the opener, and the driver is never asked
       .get('chrome');
     assert.ok(row === undefined || (row.state === 'stopped' && row.pid === null));
   });
+});
+
+test('two attached browsers are opened with their own facts — name, binary and profile directory each', async () => {
+  // The owner's configuration at the session seam (`DECISIONS.md` §13s):
+  // two profiles of one browser, two names. Each opener call carries the
+  // facts of the name it was asked for — and nothing of the other's — which
+  // is what makes two leases two browsers rather than two names over one.
+  const temp = makeTempStore({
+    attachedBrowsers: ['desktop', 'laptop'],
+    // A syntactically valid 32-character extension id, invented for this
+    // file: what is under test is plumbing, and no real extension exists
+    // here or could.
+    attachedExtensionId: 'abcdefghijklmnopqrstuvwxyz012345',
+    attachedActSites: [],
+    browserPaths: new Map([
+      ['desktop', 'the-first-configured-binary'],
+      ['laptop', 'the-second-configured-binary'],
+    ]),
+    attachedProfiles: new Map([
+      ['desktop', 'Default'],
+      ['laptop', 'Profile 1'],
+    ]),
+  });
+  const store = await prepareStore(temp.environment);
+  try {
+    const driver = new FakeBrowserDriver();
+    const openers: AttachedSessionOptions[] = [];
+    const provider = browserSessionProvider({
+      store,
+      environment: temp.environment,
+      driver,
+      isRunning: () => Promise.resolve(undefined),
+      attachedOpener: (options) => {
+        openers.push(options);
+        return Promise.resolve(fakeAttachedSession(options.browser));
+      },
+    });
+
+    const first = await provider.session('desktop');
+    const second = await provider.session('laptop');
+    assert.equal(openers.length, 2, 'each attached browser opened its own session');
+    const desktop = openers[0];
+    const laptop = openers[1];
+    assert.ok(desktop !== undefined && laptop !== undefined);
+    assert.equal(desktop.browser, 'desktop');
+    assert.equal(desktop.browserPath, 'the-first-configured-binary');
+    assert.equal(desktop.profileDirectory, 'Default');
+    assert.equal(laptop.browser, 'laptop');
+    assert.equal(laptop.browserPath, 'the-second-configured-binary');
+    assert.equal(laptop.profileDirectory, 'Profile 1');
+    // Two sessions, not one memo entry shared by two names: the memo is
+    // keyed by browser, and these are two browsers.
+    assert.notEqual(first, second);
+
+    // **The physical half: adoption never ran for either** — no launch, no
+    // attach, and no row for a process this service does not own. The
+    // schema seeds the two default names, so the check is that the attached
+    // names never grew one.
+    assert.deepEqual(driver.calls, [], 'adoption ran over an attached browser');
+    assert.deepEqual(
+      store.db.prepare("SELECT id FROM browsers WHERE id IN ('desktop', 'laptop')").all(),
+      [],
+      'a browsers row appeared for an attached browser nobody claimed',
+    );
+  } finally {
+    store.close();
+    temp.remove();
+  }
 });
 
 test('the attached session is memoised like every other — one bridge per browser per process', async () => {
