@@ -418,10 +418,25 @@ export function readOperationsStatus(db: Database, options: StatusOptions = {}):
     liveTabs: liveTabsByBrowser.get(row.id) ?? 0,
   }));
 
+  // **Refused AND still waiting** — the state predicate is deliberate, and
+  // it is the half of the query this line used to be missing.
+  //
+  // The list answers *"which pages might still be open with no lease owning
+  // them"*, which is what the report's section says in words. A row a browser
+  // refused (`close_failed = 1`) but which has since been **settled** — the
+  // automatic drain on a release, or a reconcile, asked the browser what it
+  // has open and the page was not there — describes a page that is gone, and
+  // listing it forever is the same overstatement the doctor check's severity
+  // split removes: a floor that never empties sends a reader hunting pages
+  // that were confirmed gone. The drain is what makes this reachable in
+  // ordinary operation, so the query states the state it means.
+  //
+  // The record that a close was once refused is not lost by this: it lives in
+  // the ledger, which keeps every answer as it was given.
   const leakedRows = db
     .prepare(
       `SELECT id, browser_id, claim_id, state, close_attempts, updated_at
-         FROM tabs WHERE close_failed = 1 ORDER BY updated_at DESC`,
+         FROM tabs WHERE close_failed = 1 AND state = 'closing' ORDER BY updated_at DESC`,
     )
     .all() as LeakedRow[];
 

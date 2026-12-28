@@ -7,7 +7,7 @@ import { append, type EventAdapter } from '../events.ts';
 import { hashKey, mintKey } from '../keys.ts';
 import { nudgeIfOwnObstacle, type OwnObstacleNudge } from '../nudge.ts';
 import { queuePosition, waitEstimateSeconds } from '../queue.ts';
-import { countStrandedTabsFor } from '../tabs.ts';
+import { strandedTabsByBrowser } from '../tabs.ts';
 import { CallRefusal } from '../refusals.ts';
 import {
   StorageSeedRefusal,
@@ -1050,10 +1050,24 @@ function strandedBacklogNote(
   leaseSeconds: number,
   adapter: EventAdapter,
 ): StrandedBacklogNote | undefined {
-  const stranded = countStrandedTabsFor(db, browserId, leaseSeconds);
-  if (stranded === 0) {
+  // **The doctor check's own query, not a second count.** The note and the
+  // check must not hold two notions of the same backlog — that disagreement
+  // is the defect this note exists to close — and the breakdown is where the
+  // provenance lives: a close tried and refused is a browser's answer that a
+  // page is still there, while a close never attempted is a record whose
+  // subject has never been examined. Both counts are read from their own
+  // columns; neither is derived from the other, because a row asked and
+  // refused stays eligible to be asked again, and subtraction would file the
+  // rows belonging to neither under a claim the evidence does not support.
+  const entry = strandedTabsByBrowser(db, leaseSeconds).find((row) => row.browserId === browserId);
+  if (entry === undefined || entry.stranded === 0) {
     return undefined;
   }
+  const stranded = entry.stranded;
+  // The same fallback the doctor check applies to a breakdown carrying no
+  // provenance at all — the reading that errs toward being looked at — so
+  // the two surfaces cannot read the same rows differently.
+  const closeFailed = entry.closeFailed ?? (entry.neverAttempted === undefined ? stranded : 0);
 
   // The remedy names the browser rather than saying "the browser", so it can
   // be run as typed. `doctor` sets that standard and it is why it diagnosed
@@ -1071,12 +1085,50 @@ function strandedBacklogNote(
       ? `Run \`${remedy}\` to clear them`
       : `There is no MCP remedy for this yet — ask an operator to run \`${remedy}\` from a shell to clear them`;
 
+  // ── The wording follows the evidence, population by population ─────────
+  //
+  // The confident claim — this browser may be unable to serve the lease, a
+  // page call may report it closed — is supported only for a row a browser
+  // was asked about and refused: `close_failed = 1` is that browser's answer
+  // that the page is still there. For a row no close was ever attempted the
+  // store knows only that a record is unsettled; whether a page sits behind
+  // it has never been established, and rows of that shape are often ones
+  // written before a close's answer was recorded at all, so nothing ever
+  // came back to settle them. Asserting the confident claim about them is
+  // how a permanent floor comes to send a caller hunting pages that were
+  // never established to exist — the same overstatement the doctor check's
+  // severity split removes, here on the second surface.
+  if (closeFailed === 0) {
+    return {
+      stranded,
+      note:
+        `note: ${String(stranded)} tab(s) on ${browserId} hold records waiting on a close ` +
+        'that was never answered — whether a page is still open behind each has not been ' +
+        'established from here; this counts records, not pages. They settle as soon as the ' +
+        `browser is asked what it has open. ${clearThem}, and \`broker doctor\` to confirm.`,
+    };
+  }
+
+  // At least one row is evidence about a page, so the confident wording is
+  // correct for it — and the rows belonging to neither population are still
+  // reported, in their own sentence, rather than dropped: a note whose parts
+  // do not add up to its own total is what sends a reader looking for a bug
+  // in the instrument instead of at the finding.
+  const unestablished = stranded - closeFailed;
+  const remainder =
+    unestablished === 0
+      ? ''
+      : ` A further ${String(unestablished)} tab(s) hold records waiting on a close that was ` +
+        'never answered; whether a page is open behind those has not been established from here.';
+
   return {
     stranded,
     note:
-      `note: ${String(stranded)} tab(s) on ${browserId} are stranded mid-close, which can leave ` +
-      'this browser unable to serve the lease just granted — a page call may report the browser ' +
-      `closed. ${clearThem}, and \`broker doctor\` to confirm.`,
+      `note: ${String(closeFailed)} tab(s) on ${browserId} were asked to close and did not, ` +
+      'so a page is probably still open behind each — which can leave this browser unable to ' +
+      'serve the lease just granted, and a page call may report the browser closed.' +
+      remainder +
+      ` ${clearThem}, and \`broker doctor\` to confirm.`,
   };
 }
 

@@ -33,13 +33,24 @@ import { seedClaim } from '../helpers/leases.ts';
  * this describes is produced by a caller *dying*, which no operation
  * performs. The schema's own constraints still apply — the composite foreign
  * key means the browser here cannot disagree with its lease's.
+ *
+ * The provenance defaults are the shape the backlog was reported with before
+ * the close answer was ever written back: `close_attempts` at zero, because
+ * no code path had incremented it, and `close_failed` at zero with it. The
+ * options say which population a test means — never attempted, tried and
+ * refused, or tried without a refusal recorded.
  */
-function seedStrandedTab(db: Database, browserId: 'regular' | 'private', ageSeconds: number): void {
+function seedStrandedTab(
+  db: Database,
+  browserId: 'regular' | 'private',
+  ageSeconds: number,
+  provenance: { closeFailed?: boolean; closeAttempts?: number } = {},
+): void {
   const lease = seedClaim(db, { browserId, state: 'expired' });
   const at = new Date(Date.now() - ageSeconds * 1000).toISOString();
   db.prepare(
-    `INSERT INTO tabs (id, claim_id, browser_id, driver_tab_id, state, opened_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'closing', ?, ?, ?)`,
+    `INSERT INTO tabs (id, claim_id, browser_id, driver_tab_id, state, opened_at, created_at, updated_at, close_failed, close_attempts)
+     VALUES (?, ?, ?, ?, 'closing', ?, ?, ?, ?, ?)`,
   ).run(
     `tab-${Math.random().toString(36).slice(2)}`,
     lease.claimId,
@@ -48,6 +59,8 @@ function seedStrandedTab(db: Database, browserId: 'regular' | 'private', ageSeco
     at,
     at,
     at,
+    provenance.closeFailed === true ? 1 : 0,
+    provenance.closeAttempts ?? 0,
   );
 }
 
@@ -190,5 +203,128 @@ test('the note that fired is recorded in the ledger, not only told to the caller
     const notes = rows.filter((row) => row.detail.includes('stranded_backlog'));
     assert.equal(notes.length, 1, 'the note that fired left exactly one row');
     assert.match(notes[0]?.detail ?? '', /"stranded":1/u);
+  });
+});
+
+/**
+ * ══════════════════════════════════════════════════════════════════════════
+ * THE WORDING FOLLOWS THE EVIDENCE — THE SAME SPLIT DOCTOR MAKES
+ * ══════════════════════════════════════════════════════════════════════════
+ *
+ * The note above was written when one count carried one wording, and the
+ * confident claim came with it: this browser may be unable to serve the lease,
+ * a page call may report it closed. That claim is supported by a row a browser
+ * was **asked about and refused** — `close_failed = 1` is that browser's
+ * answer that the page is still there — and unsupported by a row no close was
+ * ever attempted against, where the store knows only that a record is
+ * unsettled. Rows of that shape are often ones written before a close's answer
+ * was recorded at all, so nothing ever came back to settle them: a permanent
+ * floor that is residue, not a browser in trouble. Asserting the confident
+ * claim about them is how a caller gets sent hunting pages that were never
+ * established to exist — the overstatement the doctor check's severity split
+ * removes, here on the second surface. The two surfaces read the same query,
+ * so they cannot disagree about the same rows.
+ */
+
+test('rows a browser was asked about and refused keep the confident wording', async () => {
+  await withBroker(async ({ broker, store, environment }) => {
+    const stale = environment.leaseSeconds + 60;
+    for (let index = 0; index < 2; index += 1) {
+      seedStrandedTab(store.db, 'regular', stale, { closeFailed: true, closeAttempts: 1 });
+    }
+
+    const result = await broker.claim(claimInput({ browser: 'regular' }));
+    assert.equal(result.outcome, 'granted');
+    assert.ok(result.strandedBacklog !== undefined, 'the backlog was not reported');
+    assert.equal(result.strandedBacklog.stranded, 2);
+
+    // The escalating count is the asked-and-refused population, and the
+    // confident claim is correct for it: the browser answered that the pages
+    // are still there.
+    assert.match(
+      result.strandedBacklog.note,
+      /2 tab\(s\) on regular were asked to close and did not/u,
+    );
+    assert.match(result.strandedBacklog.note, /probably still open/u);
+    assert.match(result.strandedBacklog.note, /unable to serve/u);
+    assert.match(result.strandedBacklog.note, /broker reconcile regular/u);
+    // No remainder sentence when the refused population is the whole backlog.
+    assert.doesNotMatch(result.strandedBacklog.note, /further/u);
+  });
+});
+
+test('rows no close was ever attempted get the records-not-pages wording', async () => {
+  await withBroker(async ({ broker, store, environment }) => {
+    const stale = environment.leaseSeconds + 60;
+    for (let index = 0; index < 3; index += 1) {
+      // The default provenance: never attempted, which is the shape residue
+      // from before a close's answer was recorded at all has.
+      seedStrandedTab(store.db, 'regular', stale);
+    }
+
+    const result = await broker.claim(claimInput({ browser: 'regular' }));
+    assert.equal(result.outcome, 'granted');
+    assert.ok(result.strandedBacklog !== undefined, 'the backlog was not reported');
+    assert.equal(result.strandedBacklog.stranded, 3);
+
+    // What the rows are: records whose subject has never been examined.
+    assert.match(result.strandedBacklog.note, /3 tab\(s\) on regular hold records/u);
+    assert.match(result.strandedBacklog.note, /records, not pages/u);
+    assert.match(result.strandedBacklog.note, /has not been established/u);
+    // The confident claim is absent — the store cannot prove it for these,
+    // and a note that asserted it would be the overstatement being removed.
+    assert.doesNotMatch(result.strandedBacklog.note, /probably still open/u);
+    assert.doesNotMatch(result.strandedBacklog.note, /unable to serve/u);
+    // Still remedied: `unknown` is not `ok`, and there is something to do.
+    assert.match(result.strandedBacklog.note, /broker reconcile regular/u);
+  });
+});
+
+test('a mixed backlog names each population, and the parts add up to the total', async () => {
+  await withBroker(async ({ broker, store, environment }) => {
+    const stale = environment.leaseSeconds + 60;
+    seedStrandedTab(store.db, 'regular', stale, { closeFailed: true, closeAttempts: 1 });
+    seedStrandedTab(store.db, 'regular', stale);
+    seedStrandedTab(store.db, 'regular', stale);
+
+    const result = await broker.claim(claimInput({ browser: 'regular' }));
+    assert.equal(result.outcome, 'granted');
+    assert.ok(result.strandedBacklog !== undefined, 'the backlog was not reported');
+    assert.equal(result.strandedBacklog.stranded, 3);
+
+    // The escalating count is the asked-and-refused one, NOT the total — a
+    // headline of 3 probably-open pages is the overstatement this split
+    // exists to remove.
+    assert.match(
+      result.strandedBacklog.note,
+      /1 tab\(s\) on regular were asked to close and did not/u,
+    );
+    assert.doesNotMatch(result.strandedBacklog.note, /3 tab\(s\) were asked/u);
+    assert.match(result.strandedBacklog.note, /probably still open/u);
+    // The remainder is reported, in its own sentence, rather than dropped:
+    // a note whose parts do not add up to its own total sends a reader
+    // looking for a bug in the instrument.
+    assert.match(result.strandedBacklog.note, /further 2 tab\(s\) hold records/u);
+    assert.match(result.strandedBacklog.note, /never answered/u);
+  });
+});
+
+test('a row asked about but carrying no refusal is counted, not escalated', async () => {
+  // The third population, and the reason both counts are read from their own
+  // columns: a refused row stays eligible to be asked again, so
+  // `close_attempts >= 1` with `close_failed = 0` is reachable, and it
+  // belongs to neither count. Deriving either by subtraction would file this
+  // row under "a page is probably still open", reintroducing the
+  // overstatement by arithmetic.
+  await withBroker(async ({ broker, store, environment }) => {
+    const stale = environment.leaseSeconds + 60;
+    seedStrandedTab(store.db, 'regular', stale, { closeFailed: false, closeAttempts: 1 });
+
+    const result = await broker.claim(claimInput({ browser: 'regular' }));
+    assert.equal(result.outcome, 'granted');
+    assert.ok(result.strandedBacklog !== undefined, 'the backlog was not reported');
+    assert.equal(result.strandedBacklog.stranded, 1, 'the row is counted in the total');
+    assert.match(result.strandedBacklog.note, /1 tab\(s\) on regular hold records/u);
+    assert.doesNotMatch(result.strandedBacklog.note, /probably still open/u);
   });
 });

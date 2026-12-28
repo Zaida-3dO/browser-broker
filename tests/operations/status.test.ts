@@ -181,6 +181,41 @@ describe('the operations status read', () => {
     });
   });
 
+  it('does not list a refused tab that has since been settled', async () => {
+    // The state predicate's half of the query, and the reason it is there.
+    // The automatic drain on a release — and reconcile on demand — settle a
+    // refused row by asking the browser what it has open; a page the browser
+    // says it does not have is gone, and listing it forever is a floor that
+    // never empties. The list answers *which pages might still be open with
+    // no lease owning them*, so a settled row does not belong in it; the
+    // record that a close was once refused lives in the ledger.
+    //
+    // Both rows carry the refusal flag, so the pair tells the two readings
+    // apart: by flag alone the settled row is listed, and by state alone the
+    // cleanly closed row would be too.
+    await withSteppedStore(async (store) => {
+      const claimId = seedClaim(store.db, { state: 'released', expiresAt: gone });
+      seedTab(store.db, {
+        claimId,
+        state: 'closed',
+        closeFailed: true,
+        closeAttempts: 2,
+      });
+      const stillWaiting = seedTab(store.db, {
+        claimId,
+        state: 'closing',
+        closeFailed: true,
+        closeAttempts: 1,
+      });
+
+      const status = readOperationsStatus(store.db, { now });
+
+      assert.equal(status.leakedTabs.length, 1);
+      assert.equal(status.leakedTabs[0]?.tabId, stillWaiting);
+      await Promise.resolve();
+    });
+  });
+
   it('carries the most recent ledger entries and the refusal rollup', async () => {
     await withSteppedStore(async (store) => {
       seedEvent(store.db, { kind: 'claim_granted', outcome: 'allow' });
