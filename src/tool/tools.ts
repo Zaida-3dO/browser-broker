@@ -251,8 +251,8 @@ export interface ToolArgument {
   /**
    * On a folded tool, the actions this argument belongs to. Absent means every
    * action. A call naming the argument under any other action is refused by
-   * name (`foldedArgumentRefusal` in `session.ts`) rather than forwarded and
-   * dropped.
+   * name, together with the actions it does belong to (`resolveAction` in
+   * `session.ts`), rather than forwarded and dropped.
    */
   readonly forActions?: readonly string[];
 }
