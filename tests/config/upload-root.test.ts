@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { DECLARED_VARIABLES, readEnvironment } from '../../src/config/environment.ts';
 import { StartupRefusal } from '../../src/errors.ts';
+import { linkTo } from '../helpers/links.ts';
 
 /**
  * `BROKER_UPLOAD_ROOT`: the one variable with no default, and the startup
@@ -221,12 +222,16 @@ test('an upload root reaching a reserved directory through a link refuses', (t) 
     const profiles = path.join(base, 'profiles');
     fs.mkdirSync(profiles, { recursive: true });
     const link = path.join(base, 'looks-innocent');
-    try {
-      fs.symlinkSync(profiles, link, 'dir');
-    } catch {
+    // A junction first for a directory: it needs no elevation, and it is the
+    // shape the accidental real-world escapes actually take — a package
+    // manager's linked dependency, a cloud-sync folder, a redirected profile
+    // directory. The shared helper says at length why; this test links a
+    // **directory**, so the fallback is one the platform grants, and the skip
+    // below is the exception rather than the rule.
+    if (!linkTo(profiles, link, 'dir')) {
       // Stated rather than passing quietly: this is the test that proves the
       // comparison is on resolved paths rather than on the strings.
-      t.skip('this platform does not permit creating a link without elevation');
+      t.skip('this platform permits neither a junction nor a symbolic link');
       return;
     }
     refusesNaming(environmentAt(base, { BROKER_UPLOAD_ROOT: link }), 'BROKER_PROFILE_ROOT');

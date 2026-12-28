@@ -68,10 +68,15 @@ import { PageRefusal } from '../service/pages.ts';
  * between the open and that call makes realpath answer about a different file
  * than the one held open. Closing it properly means comparing `st.ino` and
  * `st.dev` from the `fstat` against a `stat` of the realpath result — which
- * this file does, **where the platform supports it**. Node reports `ino` as
- * `0` on the platform with drive letters, so that comparison is skipped there
- * rather than being written as a check that silently always passes; on that
- * platform the guard degrades to the realpath check alone.
+ * this file does, wherever the platform reports usable inode numbers, and it
+ * is **measured** that the platform with drive letters does: `fstat` and
+ * `stat` of the same file agree there, non-zero, inode and device alike, so
+ * the comparison does real work on it and the window is narrower than it
+ * would otherwise be. The `ino === 0` shape exists for a platform or
+ * filesystem that reports no inode number, where the comparison would be
+ * `0 === 0` — a check that always passes, written as though it checked
+ * something. There the guard degrades to the realpath check alone, and says
+ * so by returning true unexamined rather than pretending.
  *
  * **And the honest severity assessment**, because a guard oversold is a guard
  * misunderstood: exploiting that race needs something that can already write
@@ -141,17 +146,23 @@ function echoName(name: string): string {
 
 /**
  * The lexical half of containment: `..` out of the root, and a name that is
- * absolute in either namespace.
+ * absolute in either namespace — of the computed result and of the supplied
+ * name.
  *
- * **The supplied name is tested as well as the computed result**, and that is
- * not belt and braces — it is the only check that catches a name absolute in
- * the *other* namespace. A drive-qualified name contains no forward slash, so
- * on a host whose separator is the forward slash `path.posix.isAbsolute` says
- * false and `path.resolve(root, it)` produces one oddly-named file under the
- * root. `path.relative` then answers something clean with no `..`, and
- * **nothing downstream can notice**. On the platform with drive letters the
- * same string is a genuine absolute path, so this is not a portability nicety
- * there — it is the primary guard.
+ * **The supplied name is tested as well as the computed result, and the two
+ * are not independently load-bearing — pretending otherwise would mislead the
+ * next reader.** A drive-qualified name contains no forward slash, so on a
+ * host whose separator is the forward slash it resolves quietly under the root
+ * as one oddly-named file, and `path.relative` answers something clean with no
+ * `..` — but the computed relative still carries a drive root as far as
+ * `path.win32.parse` is concerned, so the computed-result namespace check
+ * answers it too. Measured, not assumed: deleting the supplied-name check
+ * alone changes no outcome the tests observe.
+ *
+ * It stays because it is the second of two questions, for the reason
+ * {@link isAbsoluteInEitherNamespace} gives about its own two checks: a rule
+ * that holds by one parser's incidental coverage of the other's case is
+ * correct by coincidence rather than by statement.
  *
  * Exported for the tests, which assert the escape table against it directly
  * as well as through the whole read.
@@ -212,12 +223,20 @@ function refuseUnreadable(name: string): never {
 /**
  * Whether the descriptor and the resolved path name the same file.
  *
- * `ino` is `0` on the platform with drive letters, so a comparison there would
- * be `0 === 0` — a check that always passes, written as though it checked
+ * The comparison runs wherever the platform reports usable inode numbers —
+ * **measured** on the platform with drive letters, where `fstat` and `stat` of
+ * the same file agree, non-zero, inode and device alike — so there this does
+ * real work and narrows the window this file's header states. The `ino === 0`
+ * shape is for a platform or filesystem that reports none: a comparison there
+ * would be `0 === 0`, a check that always passes, written as though it checked
  * something. Returning `true` unexamined in that case is the honest shape: the
- * realpath check stands alone there, and this file's header says so.
+ * realpath check stands alone, and this file's header says so.
+ *
+ * Exported for the tests, which pin it directly — the pair that agrees and the
+ * pair that does not are the two readings a constant answer would satisfy, and
+ * no race a `readUploadFile` call could arrange pins either.
  */
-function sameFile(fromHandle: fs.Stats, fromPath: fs.Stats): boolean {
+export function sameFile(fromHandle: fs.Stats, fromPath: fs.Stats): boolean {
   if (fromHandle.ino === 0 || fromPath.ino === 0) {
     return true;
   }

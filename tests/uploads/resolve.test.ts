@@ -6,7 +6,8 @@ import test from 'node:test';
 
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES } from '../../src/browser/driver.ts';
 import { PageRefusal } from '../../src/service/pages.ts';
-import { readUploadFile, readUploadFiles } from '../../src/uploads/resolve.ts';
+import { readUploadFile, readUploadFiles, sameFile } from '../../src/uploads/resolve.ts';
+import { linkTo } from '../helpers/links.ts';
 import { BACK, localDrivePath, sharePath } from '../helpers/paths.ts';
 
 /**
@@ -31,7 +32,14 @@ import { BACK, localDrivePath, sharePath } from '../helpers/paths.ts';
  * to `src/uploads/resolve.ts` that would break it:
  *
  * - Delete `isAbsoluteInEitherNamespace(name)` from `refuseUncontainedName` —
- *   the drive-letter and share cases go green-to-red.
+ *   **nothing goes red, and that is measured rather than assumed**: the
+ *   computed-result namespace check already answers every name in the escape
+ *   table, because the relative computed from a drive-qualified or share
+ *   resolution still carries a root as far as `path.win32.parse` is concerned.
+ *   The supplied-name check is the second of two questions — harmless defence
+ *   in depth, kept for the reason `isAbsoluteInEitherNamespace` gives about
+ *   its own two checks. What these tests pin is the outcome, not which line
+ *   produces it; deleting *both* namespace checks is what turns the table red.
  * - Change step 5's `realpathSync` to an `lstat` of the leaf — the
  *   intermediate-link case fails.
  * - Move the size check to after the read — the oversize case still refuses,
@@ -78,45 +86,6 @@ function refusesWith(rule: string, root: string, name: string): void {
     },
     `expected ${name} to be refused`,
   );
-}
-
-/**
- * Make a link from `at` to `target`, by whichever mechanism this platform
- * allows without elevation — and report whether anything worked.
- *
- * ── Why this tries more than one kind ──────────────────────────────────
- *
- * A symbolic link needs a privilege that is **not** granted by default on the
- * platform with drive letters, so a test that could only make one of those
- * would skip exactly where this guard matters most. A **junction** needs no
- * privilege at all, and it is not a lesser substitute: a junction is the
- * mechanism behind the real cases this guard exists for — a package manager's
- * linked dependency, a cloud-sync folder, a redirected profile directory.
- * `realpathSync.native` resolves both identically, which is the property
- * under test.
- *
- * A junction links only a directory, so a leaf-level escape falls back to a
- * symbolic link and skips if that is refused. The directory cases — including
- * the intermediate-component one, which is the case an `lstat` of the final
- * component cannot see — run everywhere.
- *
- * Returns `false` when nothing worked, and the caller **skips with a stated
- * reason** rather than passing quietly: a skipped escape test is not a
- * passing escape test.
- */
-function linkTo(target: string, at: string, kind: 'dir' | 'file'): boolean {
-  // A junction first for a directory: no elevation, and it is the shape the
-  // accidental real-world escapes actually take.
-  const attempts: fs.symlink.Type[] = kind === 'dir' ? ['junction', 'dir'] : ['file'];
-  for (const type of attempts) {
-    try {
-      fs.symlinkSync(target, at, type);
-      return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
 }
 
 /* ───────────────────────── what must succeed ───────────────────────── */
@@ -222,10 +191,18 @@ test('a POSIX-absolute name is refused', () => {
 // A name absolute in the *other* namespace contains no forward slash, so on a
 // host whose separator is the forward slash it is a legal relative filename:
 // it resolves quietly under the root as one oddly-named file, and
-// `path.relative` answers something clean with no `..`. The computed result is
-// indistinguishable from a legitimate one — **only the supplied name catches
-// it**. This test fails the moment `isAbsoluteInEitherNamespace(name)` is
-// deleted from `refuseUncontainedName`, and it fails on every platform.
+// `path.relative` answers something clean with no `..`.
+//
+// **What catches it is the containment check as a whole**, and this comment
+// says which part with the candour the check itself owes: the computed
+// relative still carries a drive root as far as `path.win32.parse` is
+// concerned, so the computed-result namespace check answers every name below
+// — measured, not assumed: deleting the supplied-name check alone leaves this
+// whole table green on either host platform. The supplied-name check is the
+// second of two questions, kept as defence in depth for the reason
+// `isAbsoluteInEitherNamespace` gives about its own two checks. What this test
+// pins is the outcome — the escape is refused, on either host platform — not
+// which of the two lines produces it.
 test('a name absolute in the other namespace is refused, on either host platform', () => {
   withFixture(({ root }) => {
     refusesWith(
@@ -380,4 +357,44 @@ test('the caps are the numbers the design fixed, so a change to them is a visibl
   // would leave three documents describing a service that behaves otherwise.
   assert.equal(MAX_UPLOAD_FILE_BYTES, 10 * 1024 * 1024);
   assert.equal(MAX_UPLOAD_TOTAL_BYTES, 25 * 1024 * 1024);
+});
+
+test('sameFile is pinned directly: the pair that agrees, the pair that does not, and the shape that admits it cannot', () => {
+  // The check that closes the window between the open and the realpath — the
+  // one reading no race a `readUploadFile` call could arrange reaches, so it
+  // is pinned here rather than through the whole read. A constant answer
+  // satisfies the first and third lines below; only the second tells
+  // "compared" apart from "always yes".
+  withFixture(({ root }) => {
+    fs.writeFileSync(path.join(root, 'one.txt'), 'one');
+    fs.writeFileSync(path.join(root, 'two.txt'), 'two');
+
+    const handleOne = fs.openSync(path.join(root, 'one.txt'), fs.constants.O_RDONLY);
+    const handleTwo = fs.openSync(path.join(root, 'two.txt'), fs.constants.O_RDONLY);
+    try {
+      // The same file asked two ways — the descriptor and the path. The
+      // ordinary-operation reading, and the one the header's measurement is
+      // about: where the platform reports inode numbers, they agree.
+      assert.equal(
+        sameFile(fs.fstatSync(handleOne), fs.statSync(path.join(root, 'one.txt'))),
+        true,
+      );
+
+      // Two different files. If the comparison ever degraded to a constant
+      // `true` — the `0 === 0` shape applied everywhere — this goes red.
+      assert.equal(
+        sameFile(fs.fstatSync(handleOne), fs.statSync(path.join(root, 'two.txt'))),
+        false,
+      );
+
+      // The shape that admits it cannot compare: a platform or filesystem
+      // reporting no inode number. The guard degrades to the realpath check
+      // alone and says so by returning true unexamined rather than pretending.
+      const noInode = { ino: 0, dev: 1 } as fs.Stats;
+      assert.equal(sameFile(noInode, fs.fstatSync(handleTwo)), true);
+    } finally {
+      fs.closeSync(handleOne);
+      fs.closeSync(handleTwo);
+    }
+  });
 });

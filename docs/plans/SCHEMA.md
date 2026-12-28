@@ -3863,8 +3863,12 @@ rule could not have reached:
 
 **What is honestly not covered:** an operator can still point the root at a directory full of things
 they did not think about. The startup check catches the overlaps it can see and cannot catch a home
-directory or a whole drive. That residual is the capability that was authorised, and `.env.example`
-says so in those words rather than implying the guard is total.
+directory or a whole drive. **A hardlink inside the root pointing at a file outside it is read too:**
+a hardlink is indistinguishable by realpath by design — both names are the same file as far as every
+component resolver is concerned — and creating one requires write access into the root, which the
+guard already scopes out: anything that can write there can simply put the file it wants uploaded
+there, with no link and nothing to resolve. That residual is the capability that was authorised, and
+`.env.example` says so in those words rather than implying the guard is total.
 
 **A note for whoever extends this next.** `scripts/check-artifact-path.mjs` is file-scoped by design
 — it names `src/service/artifacts.ts` and `src/artifacts/store.ts` individually — so the rule above
