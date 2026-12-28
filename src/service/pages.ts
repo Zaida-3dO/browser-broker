@@ -259,9 +259,21 @@ const REF_SHAPE = /^(?:f\d+)?e\d+$/u;
 /** How much of a caller's value a refusal quotes back before cutting it off. */
 const REF_ECHO_LIMIT = 24;
 
-/** A caller's value, shortened so the refusal names it without reprinting it. */
+/**
+ * A caller's value, shortened so the refusal names it without reprinting it.
+ *
+ * **Embedded quotes and newlines are replaced, and that is cosmetic, not a
+ * security boundary** — the string is an error message returned to the calling
+ * agent, never rendered as HTML, SQL or shell. The refusal wraps the value in
+ * `"…"`, so a value containing either reads oddly before truncation applies:
+ * a quote ends the quotation early and a newline splits one sentence across
+ * lines. Replaced with a space, so the shape of the quoted form survives and
+ * the echo still names what the caller sent — the raw value rides in the
+ * refusal's details, where nothing is wrapped.
+ */
 function echoRef(value: string): string {
-  return value.length > REF_ECHO_LIMIT ? `${value.slice(0, REF_ECHO_LIMIT)}...` : value;
+  const shown = value.length > REF_ECHO_LIMIT ? `${value.slice(0, REF_ECHO_LIMIT)}...` : value;
+  return shown.replace(/["\r\n]/gu, ' ');
 }
 
 /**

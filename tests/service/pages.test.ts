@@ -161,8 +161,10 @@ test('a selector passed as a reference is refused as a selector, not as stalenes
   );
 
   // The caller's own value comes back, truncated, so they see what they sent
-  // named rather than having to work out which argument is meant.
-  assert.match(refusal.message, /"\[data-gandalf-target="br\.\.\."/u);
+  // named rather than having to work out which argument is meant — with the
+  // embedded quote replaced, so the quoted form reads as one quoted string
+  // rather than ending early.
+  assert.match(refusal.message, /"\[data-gandalf-target= br\.\.\."/u);
   assert.match(refusal.message, /is not an element reference/u);
 
   // **The message points at the read that mints references** — the thing the
@@ -170,6 +172,31 @@ test('a selector passed as a reference is refused as a selector, not as stalenes
   // hypothesis this refusal exists to stop endorsing.
   assert.match(refusal.message, /browser_read with what: "snapshot"/u);
   assert.doesNotMatch(refusal.message, /stale/iu);
+
+  // And the raw value is still carried in the details, unwrapped and
+  // unsanitized: the message is the cosmetic half, the details the machine-
+  // readable one. The key is the field name `requireRef` was given.
+  assert.equal(
+    refusal.detail['an element reference'],
+    '[data-gandalf-target="branchpicker"]',
+    'the details carry the value exactly as it was sent',
+  );
+});
+
+test('an echoed target with embedded quotes or newlines still reads as one quoted string', () => {
+  // The replacement is cosmetic, not a security boundary — the string is an
+  // error message returned to the calling agent and never rendered as HTML,
+  // SQL or shell — but a quote ends the quotation early and a newline splits
+  // one sentence across lines, so neither may survive into the message.
+  const refusal = refusesWith('act.ref_shaped', () =>
+    validateAction({ action: 'click', ref: 'a"b\nc' }),
+  );
+  assert.match(refusal.message, /"a b c" is not an element reference/u);
+
+  // The quoted form carries no raw quote and no newline.
+  const quoted = refusal.message.match(/"([^"]*)"/u)?.[1] ?? '';
+  assert.ok(!quoted.includes('"'), `a raw quote survived into the message: ${quoted}`);
+  assert.ok(!/[\r\n]/u.test(quoted), `a raw newline survived into the message: ${quoted}`);
 });
 
 test('other selector shapes are refused too, and a long one is cut short', () => {

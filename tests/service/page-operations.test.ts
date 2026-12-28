@@ -460,7 +460,13 @@ test('a selector passed as a reference is refused before the driver is asked', a
         !/stale/i.test(error.message),
     );
 
-    assert.deepEqual(driver.calls, [], 'the driver was asked to act despite the refusal');
+    // Stated as the requirement, not as the failure: the phrasing this
+    // replaces read as the opposite of what the assertion checks.
+    assert.deepEqual(
+      driver.calls,
+      [],
+      'the driver must not have been asked: the refusal is answered from the argument alone',
+    );
   });
 });
 
