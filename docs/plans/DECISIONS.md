@@ -3150,6 +3150,78 @@ row) was never seen on a page that could be examined. With asking in place each 
 approvable step, remembered for the claim, and plural and gerund labels ("Orders", "Trading") are
 not marked as money.
 
+## 13s. One browser option per attached profile — a bounded list, and a profile identified by name and directory (2026-12-28)
+
+**The need:** the attach extension is something an operator sets up in the profiles they use, and one
+installation should be able to offer **one browser option per profile** — two profiles of one browser,
+each with its own option, so work is pointed at the right identity by name. §13n's attached list was
+capped at one name, on the reason given at the time: *one installation's relay answers for one
+browser, and a second name would describe a second machine this build has no way to address
+separately.* That reason was true only while a name could not say which browser it meant.
+
+**The decision:**
+
+1. **The cap rises to three, bounded like the other two lists.** The bound's reason generalises
+   rather than disappearing: the count of processes and ports an installation answers for is a
+   property of configuration, not of how many callers connect, and a name describing a browser
+   nobody gave it facts for is configuration guessing — §6.1's refusal, applied to the list. What
+   dissolved the one-browser reason is that each name can now carry the facts that make it a browser
+   of its own (point 2), and that every attached session binds **its own** relay — its own loopback
+   port, its own unguessable per-lease paths (§13n) — so N names describe N separately-addressable
+   browsers.
+
+2. **A profile is identified by its configured name, and the facts the name carries.** The name is
+   what a caller claims by, the store's key and the tab group's label. The name's facts are the
+   binary (`BROKER_BROWSER_<NAME>_PATH`) and, for the attached kind, the **profile directory**
+   (`BROKER_BROWSER_<NAME>_PROFILE` — the sibling family of the binary family, declared as a shape
+   for the same reason): the name of one profile directory inside the browser's own user-data
+   directory, the value Chromium's `--profile-directory` flag takes. Unset means the browser's own
+   default profile — a single-profile configuration needs no configuration. The extension's
+   connection identity is **not** how a profile is identified: it is a property of the extension's
+   installation, not of the profile (point 3).
+
+3. **The extension id stays one global value, with one documented requirement.** An unpacked
+   extension's id derives from the extension's directory path: the same directory loaded into two
+   profiles carries the **same** id, and different directories carry different ids. So the supported
+   configuration is to load the extension from **one directory** into every configured profile, and
+   one id is the id everywhere. **Rejected: a per-name extension id family.** It would serve a setup
+   — separate copies of the extension per profile — that this build declines, and it would add a
+   configuration surface for a fact that belongs to the installation rather than the profile; and no
+   startup check could see a mismatch, because a wrong id is shaped correctly. The failure mode when
+   the requirement is broken is at the door where it happens: the extension's upgrade is refused by
+   the Origin check, and the connect page is not found.
+
+4. **Why two profiles carrying the same id do not collide — proved, not asserted.** The relay's
+   admission is per-session: each attached session binds its own loopback port with its own
+   per-lease uuid paths, and the Origin check (`chrome-extension://<id>`) belongs to the relay that
+   session configured, not to the id as a global key. Two relays can both be configured with the
+   same id and both admit it, and neither ever sees the other's traffic. `tests/attach/relay.test.ts`
+   pins it: two bridges, one extension id, each admitting its own extension; a tab opened through
+   the first reaches only the first mirror and the first extension's call log; and an impostor
+   Origin is refused by each relay while the other's real extension stays connected.
+
+5. **Two names must describe different browsers.** The (binary, profile) pair must differ across the
+   attached list: two names resolving to the same pair are one browser described twice, and the list
+   would say a number it does not have — the name-list reader's duplicate refusal, one level over.
+   Refused at startup, naming both names and the ways out: a profile directory of each one's own, a
+   different binary, or one name. This is the *a second name without the facts that make it a second
+   browser* case, caught before any lease. **Rejected: requiring a profile directory for every
+   attached name whenever there is more than one** — that would refuse two different binaries on
+   their default profiles, which are two browsers. Distinctness of the pair is the honest rule.
+
+6. **The profile family is walked for the attached kind only.** A launched browser's profile
+   directory is computed from the profile root and the name (§1.2), so there is nothing there to
+   configure — and a profile variable set for a configured launched name **refuses the spawn rather
+   than being ignored**: a configured value that is quietly ignored is worse than an absent one,
+   because the operator believes the mechanism is live. A value that is not one directory name —
+   blank, a null byte, a path separator, a dot segment — refuses at startup naming the variable.
+
+**What this does not do, plainly:** the service never touches the profile directory — the browser
+resolves it against its own user-data directory when the connect page opens — so a name that does
+not exist in that browser is a fact the browser reports, not one configuration can check. And the
+same-directory requirement of point 3 is documentation, not enforcement: nothing at startup can see
+which directory an extension was loaded from.
+
 ## 14. Still open
 
 Closed items keep their place here as struck-through pointers rather than being deleted, because
