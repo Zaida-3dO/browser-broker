@@ -290,7 +290,7 @@ export const CLI_OPERATION_WAIVERS: readonly OperationWaiver[] = [
   },
 ];
 
-/** Every operation this route offers — all ten, from the command table. */
+/** Every operation this route offers — all thirteen, from the command table. */
 export const CLI_OPERATIONS: readonly OperationName[] = OPERATION_COMMANDS.map(
   (command) => command.operation,
 );

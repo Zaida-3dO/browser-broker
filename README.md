@@ -426,7 +426,7 @@ or this repository's own Playwright MCP tooling; see the script's own SAFETY sec
 
 ## Status
 
-**Shipped, not under construction.** The package is published at `0.4.0`: the store, the executable,
+**Shipped, not under construction.** The package is published on npm: the store, the executable,
 the pipeline and the arbitration surface — claim, queue, lease expiry, the thirteen-tool MCP surface and
 its CLI parity — are all in place and covered by the test suite this repository runs in CI, not just
 planned. Usage is measured, not assumed: `SCHEMA.md` and `DECISIONS.md` cite counts pulled from 2,007

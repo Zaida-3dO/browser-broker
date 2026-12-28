@@ -48,7 +48,8 @@ export interface CommandOption {
 }
 
 /**
- * Thirteen commands, one per operation but `doctor` (§5.3).
+ * Thirteen commands, one per operation but `doctor` and `profile_sessions`
+ * (§5.3).
  *
  * ── Two of them are `broker sign in` and `broker sign in done` ──────────
  *

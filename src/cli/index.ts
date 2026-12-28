@@ -76,12 +76,12 @@ export interface RunOptions {
   readonly service?: BrokerService;
 
   /**
-   * The typed service, for `login` — which is not one of the ten operations.
+   * The typed service, for `login` — which is not one of the fifteen operations.
    *
    * A second field alongside {@link RunOptions.service} rather than one field,
    * because the two carry different surfaces on purpose: `service` is the
-   * flat ten-operation seam every adapter drives and every parity assertion
-   * is made over, and signing in is deliberately not on it (§5.4: the
+   * flat fifteen-operation seam every adapter drives and every parity
+   * assertion is made over, and signing in is deliberately not on it (§5.4: the
    * administrative operations "are not on the agent surface and adding them
    * there fails the build"). A command that needs this and does not get it
    * says so rather than guessing.
@@ -97,8 +97,10 @@ export interface RunOptions {
    * {@link RunOptions.broker}, and for the same reason those two are separate
    * from each other: it carries a different surface on purpose. Neither of
    * the other two can answer *what does this browser actually have open* —
-   * `service` is the ten agent operations, and every one of them is about a
-   * lease. Reconciliation is about the browser (§2.6), so it arrives here.
+   * `service` is the fifteen agent operations, and every one of them but
+   * `doctor` and `profile_sessions` is about a lease — those two are
+   * installation-level reads. Reconciliation is about the browser (§2.6), so
+   * it arrives here.
    *
    * **Injected rather than constructed, exactly like the other two.** A
    * dispatcher that built its own session provider would be a second adoption
@@ -926,11 +928,11 @@ async function runInitCommand(context: {
  *
  * ── Why this needs the typed service and says so when it lacks one ──────
  *
- * Every other command here either takes the flat ten-operation seam or takes
- * no service at all. This one takes neither: signing in is a service
+ * Every other command here either takes the flat fifteen-operation seam or
+ * takes no service at all. This one takes neither: signing in is a service
  * operation (the live-lease refusal is a fact about leases, derived inside
- * the arbitration transaction) but it is **not** one of the ten, because a
- * person at a keyboard is not a caller and takes no tab budget.
+ * the arbitration transaction) but it is **not** one of the fifteen, because
+ * a person at a keyboard is not a caller and takes no tab budget.
  *
  * So when the typed service is absent it refuses, in the same shape
  * `serviceUnavailable` refuses, rather than opening a browser anyway. A
