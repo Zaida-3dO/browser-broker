@@ -298,7 +298,7 @@ export interface ArbitrationSettings {
   /**
    * The configured attached browsers, in configured order (§1.2,
    * `DECISIONS.md` §13n). **May be empty — empty is the capability off** —
-   * and even when set it holds at most one name.
+   * and when set, bounded to the configured maximum (three, §13s).
    *
    * Optional with an empty default, and not because a caller may leave it
    * out by choice: the honest reading of "not supplied" is exactly what
