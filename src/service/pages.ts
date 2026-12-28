@@ -262,18 +262,19 @@ const REF_ECHO_LIMIT = 24;
 /**
  * A caller's value, shortened so the refusal names it without reprinting it.
  *
- * **Embedded quotes and newlines are replaced, and that is cosmetic, not a
- * security boundary** — the string is an error message returned to the calling
- * agent, never rendered as HTML, SQL or shell. The refusal wraps the value in
- * `"…"`, so a value containing either reads oddly before truncation applies:
- * a quote ends the quotation early and a newline splits one sentence across
- * lines. Replaced with a space, so the shape of the quoted form survives and
- * the echo still names what the caller sent — the raw value rides in the
- * refusal's details, where nothing is wrapped.
+ * **Everything that would break the quoted form is replaced, and that is
+ * cosmetic, not a security boundary** — the string is an error message
+ * returned to the calling agent, never rendered as HTML, SQL or shell. The
+ * refusal wraps the value in `"…"`, so a value containing a quote ends the
+ * quotation early, and a newline — a CR, an LF, or either Unicode line
+ * separator, which render as line breaks in some viewers — splits one sentence
+ * across lines. All are replaced with a space, so the shape of the quoted
+ * form survives and the echo still names what the caller sent — the raw value
+ * rides in the refusal's details, where nothing is wrapped.
  */
 function echoRef(value: string): string {
   const shown = value.length > REF_ECHO_LIMIT ? `${value.slice(0, REF_ECHO_LIMIT)}...` : value;
-  return shown.replace(/["\r\n]/gu, ' ');
+  return shown.replace(/["\r\n\u2028\u2029]/gu, ' ');
 }
 
 /**

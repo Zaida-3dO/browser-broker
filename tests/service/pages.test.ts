@@ -183,20 +183,26 @@ test('a selector passed as a reference is refused as a selector, not as stalenes
   );
 });
 
-test('an echoed target with embedded quotes or newlines still reads as one quoted string', () => {
+test('an echoed target with embedded quotes or line breaks still reads as one quoted string', () => {
   // The replacement is cosmetic, not a security boundary — the string is an
   // error message returned to the calling agent and never rendered as HTML,
-  // SQL or shell — but a quote ends the quotation early and a newline splits
-  // one sentence across lines, so neither may survive into the message.
+  // SQL or shell — but a quote ends the quotation early and a line break
+  // splits one sentence across lines, so neither may survive into the
+  // message. The two Unicode line separators are in the class too: they are
+  // line breaks in some viewers, so a message carrying one does not read as
+  // one quoted string everywhere it is read.
   const refusal = refusesWith('act.ref_shaped', () =>
-    validateAction({ action: 'click', ref: 'a"b\nc' }),
+    validateAction({ action: 'click', ref: 'a"b\nc\u2028d\u2029e' }),
   );
-  assert.match(refusal.message, /"a b c" is not an element reference/u);
+  assert.match(refusal.message, /"a b c d e" is not an element reference/u);
 
-  // The quoted form carries no raw quote and no newline.
+  // The quoted form carries no raw quote and no line break of any spelling.
   const quoted = refusal.message.match(/"([^"]*)"/u)?.[1] ?? '';
   assert.ok(!quoted.includes('"'), `a raw quote survived into the message: ${quoted}`);
-  assert.ok(!/[\r\n]/u.test(quoted), `a raw newline survived into the message: ${quoted}`);
+  assert.ok(
+    !/[\r\n\u2028\u2029]/u.test(quoted),
+    `a raw line break survived into the message: ${quoted}`,
+  );
 });
 
 test('other selector shapes are refused too, and a long one is cut short', () => {
