@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { browserPathVariable, readEnvironment } from '../../src/config/environment.ts';
+import {
+  browserPathVariable,
+  browserProfileVariable,
+  readEnvironment,
+} from '../../src/config/environment.ts';
 import { absolutePath } from '../helpers/paths.ts';
 import { StartupRefusal } from '../../src/errors.ts';
 
@@ -43,6 +47,14 @@ test('the variable name is the browser name upper-cased, with hyphens as undersc
   // A hyphen is legal in a browser name and illegal in an environment
   // variable, so it collapses to an underscore.
   assert.equal(browserPathVariable('clean-room'), 'BROKER_BROWSER_CLEAN_ROOM_PATH');
+});
+
+// The profile family (`DECISIONS.md` §13s) collapses its names the same way,
+// for the same reason — one spelling of a browser name as an environment
+// variable, so the two families can never disagree about what a name maps to.
+test('the profile variable is the browser name upper-cased, with hyphens as underscores', () => {
+  assert.equal(browserProfileVariable('desktop'), 'BROKER_BROWSER_DESKTOP_PROFILE');
+  assert.equal(browserProfileVariable('clean-room'), 'BROKER_BROWSER_CLEAN_ROOM_PROFILE');
 });
 
 test('an unset path leaves the browser absent from the map — it takes the bundled build', () => {
@@ -222,4 +234,18 @@ test('.env.example documents the family with a placeholder, never a real machine
   assert.match(registry, /^#\s*BROKER_BROWSER_REGULAR_PATH=/m);
   assert.match(registry, /^#\s*BROKER_BROWSER_PRIVATE_PATH=/m);
   assert.match(registry, /Default: unset/m);
+});
+
+test('.env.example documents the profile family beside the binary family, with a placeholder', () => {
+  // The sibling family of `DECISIONS.md` §13s gets the same treatment: a
+  // commented line with a placeholder value and a stated default. The value
+  // is a profile NAME the browser mints (`Default`), never a path — a path
+  // would name somebody's installation, and the variable is not one.
+  const registry = fs.readFileSync(
+    path.join(import.meta.dirname, '..', '..', '.env.example'),
+    'utf8',
+  );
+
+  assert.match(registry, /^#\s*BROKER_BROWSER_DESKTOP_PROFILE=/m);
+  assert.match(registry, /Default: unset, and the browser's own default profile is used/m);
 });

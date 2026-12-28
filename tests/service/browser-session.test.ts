@@ -95,6 +95,7 @@ function environmentFor(
       regularBrowsers: lists?.regular ?? ['regular'],
       privateBrowsers: lists?.private ?? ['private'],
       attachedBrowsers: [],
+      attachedProfiles: new Map(),
       attachedTabs: 3,
       attachedExtensionId: undefined,
       attachedToken: undefined,

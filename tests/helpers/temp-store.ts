@@ -68,6 +68,13 @@ export interface TempStoreOptions {
    */
   readonly browserPaths?: ReadonlyMap<string, string>;
   /**
+   * Attached browsers pointed at a profile directory of their own
+   * (`BROKER_BROWSER_<NAME>_PROFILE`, `DECISIONS.md` §13s). Overridden for
+   * the same reason as the binaries above; an attached name absent from the
+   * map uses the browser's own default profile.
+   */
+  readonly attachedProfiles?: ReadonlyMap<string, string>;
+  /**
    * Where `upload` may read from, for the tests that exercise the verb.
    *
    * **Absent by default, which is what an installation that has configured
@@ -149,6 +156,10 @@ export function makeTempStore(options: TempStoreOptions = {}): TempStore {
       // The attached trio defaults to off, exactly as a fresh installation
       // reads: no name, no id, no token.
       attachedBrowsers: options.attachedBrowsers ?? [],
+      // Empty unless a test asks otherwise: no attached browser pointed at a
+      // profile directory of its own, so every one of them would use the
+      // browser's own default profile.
+      attachedProfiles: options.attachedProfiles ?? new Map(),
       attachedTabs: options.attachedTabs ?? 3,
       attachedExtensionId: options.attachedExtensionId,
       attachedToken: options.attachedToken,

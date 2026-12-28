@@ -439,6 +439,15 @@ export interface AttachedSessionOptions {
    * `attached.no_binary` before it binds a port.
    */
   readonly browserPath?: string;
+  /**
+   * The profile directory the connect page opens in, from
+   * `BROKER_BROWSER_<NAME>_PROFILE` (`DECISIONS.md` §13s) — the name of one
+   * profile directory inside the browser's own user-data directory, passed on
+   * as `--profile-directory`. Absent, the browser's own default profile is
+   * used: which profile is a fact about the person's browser, and the
+   * single-profile case needs no configuration.
+   */
+  readonly profileDirectory?: string;
   /** Over the default {@link CONNECT_WAIT_MS} / {@link TOKENLESS_CONNECT_WAIT_MS}. */
   readonly connectTimeoutMs?: number;
   /** Bridge log sink; nothing written there carries the token. */
@@ -656,10 +665,16 @@ export async function openAttachedSession(
     // configured — so this call cannot disagree with what the extension is
     // expected to present. The token travels to the launcher only for the
     // `--open-in-background` pairing (`buildConnectArgs` carries it with a
-    // token and never alone), never as a second copy in the URL.
+    // token and never alone), never as a second copy in the URL. The profile
+    // directory rides along as `--profile-directory` when configured (§13s):
+    // which profile of his browser the connect page opens in is configuration's
+    // to say, and the launcher is the one place that knows how to say it.
     (options.launchConnectPage ?? openConnectPage)({
       browserPath: options.browserPath,
       connectUrl: bridge.connectUrl(),
+      ...(options.profileDirectory === undefined
+        ? {}
+        : { profileDirectory: options.profileDirectory }),
       ...(options.token === undefined ? {} : { token: options.token, background: true }),
       onSpawnError,
     });

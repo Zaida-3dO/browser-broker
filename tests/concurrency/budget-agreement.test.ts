@@ -177,6 +177,7 @@ test('processes starting together against a stepped store settle on one budget r
       regularBrowsers: ['regular'],
       privateBrowsers: ['private'],
       attachedBrowsers: [],
+      attachedProfiles: new Map(),
       attachedTabs: 3,
       attachedExtensionId: undefined,
       attachedToken: undefined,

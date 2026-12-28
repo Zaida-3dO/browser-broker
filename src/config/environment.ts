@@ -450,17 +450,25 @@ const DECLARATIONS = [
      * the one piece of configuration that could otherwise reach into a
      * person's browsing.
      *
-     * **Capped at one**, separately from the other two caps and for a
-     * different reason than either: an attached browser is the browser an
-     * operator is looking at, and one installation's relay answers for one
-     * browser. A second name would describe a second machine this build has
-     * no way to address separately — configuration guessing of exactly the
-     * kind §6.1 declines.
+     * **Bounded, like the other two lists** (`DECISIONS.md` §13s). The cap
+     * that once read *one* — "one installation's relay answers for one
+     * browser; a second name would describe a second machine this build has
+     * no way to address separately" — rested on a name not being able to say
+     * which browser it meant. Per-name facts dissolve that: each name carries
+     * its own binary (`BROKER_BROWSER_<NAME>_PATH`) and may carry its own
+     * profile directory (`BROKER_BROWSER_<NAME>_PROFILE`), and every attached
+     * session binds **its own** relay — its own loopback port, its own
+     * unguessable paths — so N names describe N separately-addressable
+     * browsers. The bound stays for the reason the other lists' bounds stay:
+     * process and port count is a property of configuration, not of how many
+     * callers connect, and a name that describes a browser nobody gave it
+     * facts for is configuration guessing of exactly the kind §6.1 declines.
+     * Two names that resolve to the same browser refuse at startup (below).
      */
     key: 'BROKER_ATTACHED_BROWSERS',
     kind: 'name-list',
     fallback: [],
-    maximum: 1,
+    maximum: 3,
     browserKind: 'attached',
   },
   {
@@ -670,6 +678,53 @@ export function browserPathVariable(browser: string): string {
   return `${BROWSER_PATH_PREFIX}${browser.toUpperCase().replaceAll('-', '_')}${BROWSER_PATH_SUFFIX}`;
 }
 
+/**
+ * The per-browser profile override: `BROKER_BROWSER_<NAME>_PROFILE` — the
+ * sibling of the binary family above, declared as a *shape* for the same
+ * reason: its keys are a function of the configured browser names, which are
+ * themselves read from the environment, so there is no fixed key to put in
+ * {@link DECLARATIONS} (`DECISIONS.md` §13s).
+ *
+ * ── What the value is, precisely ─────────────────────────────────────────
+ *
+ * **The name of a profile directory inside the browser's own user-data
+ * directory** — the value Chromium's `--profile-directory` flag takes, written
+ * the way the browser writes it (`Default`, `Profile 1`, …). It is not a
+ * path, and the service never touches it: the browser resolves it against its
+ * own user-data directory when the connect page opens. Unset means the
+ * browser's own default profile, which is the single-profile case and needs
+ * no configuration.
+ *
+ * ── Why only the attached kind is walked ─────────────────────────────────
+ *
+ * A launched browser's profile directory is **computed** — the profile root
+ * plus the browser's name (§1.2) — so there is nothing to configure, and a
+ * value set for a configured launched name refuses at startup rather than
+ * being ignored: a configured value that is quietly ignored is worse than an
+ * absent one, because the operator believes the mechanism is live. The
+ * attached kind is the one where the service opens a browser it does not own
+ * and the only question configuration can answer is **which of its profiles**.
+ *
+ * A variable naming a browser nothing configured is left alone rather than
+ * refused, exactly as any other unrecognised variable is (§6.3), for the same
+ * reason the binary family's is: this process cannot tell one of its own from
+ * anything else in an environment it shares with the whole machine.
+ */
+export const BROWSER_PROFILE_PREFIX = 'BROKER_BROWSER_';
+export const BROWSER_PROFILE_SUFFIX = '_PROFILE';
+
+/**
+ * The variable that overrides one browser's profile directory.
+ *
+ * The same collapse the binary family uses and for the same reason: a hyphen
+ * is legal in a browser name and illegal in an environment variable, so it
+ * becomes an underscore — a collapse with no second pre-image, because an
+ * underscore is not a legal browser name at all.
+ */
+export function browserProfileVariable(browser: string): string {
+  return `${BROWSER_PROFILE_PREFIX}${browser.toUpperCase().replaceAll('-', '_')}${BROWSER_PROFILE_SUFFIX}`;
+}
+
 export interface Environment {
   readonly databasePath: string;
   /**
@@ -745,13 +800,26 @@ export interface Environment {
   /** The ephemeral, signed-in-to-nothing browsers, in configured order (§1.2). */
   readonly privateBrowsers: readonly string[];
   /**
-   * The attached browsers, in configured order (§1.2, `DECISIONS.md` §13n).
-   * **May be empty — empty is the capability being off** — and never longer
-   * than one name. An attached browser is a person's own: this service never
-   * launches it, never closes it, and reaches it read-only through the
+   * The attached browsers, in configured order (§1.2, `DECISIONS.md` §13n,
+   * §13s). **May be empty — empty is the capability being off** — and never
+   * longer than the cap. An attached browser is a person's own: this service
+   * never launches it, never closes it, and reaches it read-only through the
    * attach relay.
    */
   readonly attachedBrowsers: readonly string[];
+  /**
+   * The profile directory each attached browser was pointed at, by browser
+   * name (`BROKER_BROWSER_<NAME>_PROFILE`, §13s) — the profile directory
+   * name inside the browser's own user-data directory, which the connect
+   * launch passes on as `--profile-directory`.
+   *
+   * **A browser absent from this map uses the browser's own default
+   * profile**, which is the single-profile case. Only attached names appear
+   * here: a launched browser's profile directory is computed from the profile
+   * root and its name, and a profile variable set for a configured launched
+   * name refuses the spawn rather than being ignored.
+   */
+  readonly attachedProfiles: ReadonlyMap<string, string>;
   /**
    * The most tabs that may be held at once against one attached browser
    * (§13n). A cap in front of `tabBudget`, not a substitute for it: those
@@ -1183,6 +1251,53 @@ function readBrowserPath(
     );
   }
   return resolved;
+}
+
+/**
+ * Read one attached browser's profile directory override, applying §6.3's
+ * table — and **refusing a value that is not one directory name**.
+ *
+ * ── What is checked, and why it is checked here ──────────────────────────
+ *
+ * The value rides to the browser as one argv word (`--profile-directory=`),
+ * so spaces are legal — `Profile 1` is one name the browser itself mints.
+ * What is **not** legal is anything that stops being a name inside the
+ * browser's own user-data directory: a path separator, a dot segment, a null
+ * byte. The service never touches the directory — the browser resolves it —
+ * but a value trying to climb out of the user-data directory is not a profile
+ * selection, and refusing it here, at startup, naming the variable, is the
+ * only place that can happen while the sentence still makes sense.
+ *
+ * **Blank refuses rather than reading as unset**, the same rule every other
+ * set-value reader here takes: somebody wrote the variable and meant
+ * something by it, and no profile is the one thing it cannot mean. Unsetting
+ * the variable is the way to say "the browser's own default profile".
+ */
+function readBrowserProfile(key: string, browser: string, raw: string): string {
+  if (raw.trim() === '') {
+    throw new StartupRefusal(
+      'config.value_readable',
+      `${key} is set but empty. Expected the name of one profile directory of the browser ${JSON.stringify(browser)} inside its own user-data directory — the value Chromium's --profile-directory flag takes, written the way the browser writes it; unset it to use the browser's own default profile.`,
+    );
+  }
+  if (raw.includes('\0')) {
+    throw new StartupRefusal(
+      'config.value_readable',
+      `${key} is set to a value that is not a profile directory name. Expected one directory name of the browser ${JSON.stringify(browser)}, found a string containing a null byte.`,
+    );
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.split(/[/\\]/u).some((segment) => segment === '.' || segment === '..')
+  ) {
+    throw new StartupRefusal(
+      'config.value_readable',
+      `${key} is set to ${JSON.stringify(trimmed)}, which is not one profile directory name of the browser ${JSON.stringify(browser)}. A profile directory is a single name inside the browser's own user-data directory — like Default or Profile 1 — and a value carrying a path separator or a dot segment is not a profile selection. Correct the value, or unset ${key} to use the browser's own default profile.`,
+    );
+  }
+  return trimmed;
 }
 
 /**
@@ -1653,6 +1768,57 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     browserPaths.set(browser, readBrowserPath(key, browser, raw, fileExists));
   }
 
+  // **The profile family is walked for the attached names only** (§13s): a
+  // launched browser's profile directory is computed from the profile root
+  // and its name, so there is nothing there to configure — and a profile
+  // variable set for a configured launched name refuses rather than being
+  // ignored, the configured-value-quietly-ignored defect the binary family's
+  // own comment names. A variable naming a browser nothing configured is
+  // left alone, exactly as the binary family leaves it.
+  for (const browser of [...regularBrowsers, ...privateBrowsers]) {
+    const key = browserProfileVariable(browser);
+    if (env[key] !== undefined) {
+      throw new StartupRefusal(
+        'config.value_readable',
+        `${key} is set, but ${JSON.stringify(browser)} is a launched browser: its profile directory is computed from the profile root and the browser's name, and there is no second profile to select. Unset ${key}.`,
+      );
+    }
+  }
+
+  const attachedProfiles = new Map<string, string>();
+  for (const browser of attachedBrowsers) {
+    const key = browserProfileVariable(browser);
+    const raw = env[key];
+    if (raw === undefined) {
+      continue;
+    }
+    attachedProfiles.set(browser, readBrowserProfile(key, browser, raw));
+  }
+
+  // **Two attached names must describe different browsers** (§13s). A name
+  // is what a caller claims by, the store's key and the tab group's label;
+  // two names whose binary and profile directory agree are one browser
+  // described twice, and the list would say a number it does not have — the
+  // same defect the name-list reader's duplicate refusal names, one level
+  // over. Refused at startup rather than discovered mid-lease — this is the
+  // "a second name without the facts that make it a second browser" case —
+  // and the sentence carries the ways out.
+  const seenAttachedFacts = new Map<string, string>();
+  for (const browser of attachedBrowsers) {
+    const facts = JSON.stringify([
+      browserPaths.get(browser) ?? null,
+      attachedProfiles.get(browser) ?? null,
+    ]);
+    const other = seenAttachedFacts.get(facts);
+    if (other !== undefined) {
+      throw new StartupRefusal(
+        'config.value_readable',
+        `BROKER_ATTACHED_BROWSERS names ${JSON.stringify(other)} and ${JSON.stringify(browser)}, and both resolve to the same browser: the same binary and the same profile directory, or none for either. Two names over one browser are one browser described twice, so the list would say a number it does not have. Give each name a profile directory of its own (BROKER_BROWSER_<NAME>_PROFILE), point one at a different binary (BROKER_BROWSER_<NAME>_PATH), or keep one name.`,
+      );
+    }
+    seenAttachedFacts.set(facts, browser);
+  }
+
   return {
     databasePath: get('BROKER_DB'),
     configuredDatabasePath: env['BROKER_DB'],
@@ -1668,6 +1834,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     regularBrowsers,
     privateBrowsers,
     attachedBrowsers,
+    attachedProfiles,
     attachedTabs,
     attachedExtensionId,
     attachedToken,

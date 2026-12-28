@@ -129,6 +129,10 @@ export async function withArbitrationStore(
       regularBrowsers: ['regular'],
       privateBrowsers: ['private'],
       attachedBrowsers: [],
+      // Not a fixture about BROKER_BROWSER_<NAME>_PROFILE either: no attached
+      // browser here, so no profile directory to name, and an empty map is
+      // exactly what a default installation has.
+      attachedProfiles: new Map(),
       attachedTabs: 3,
       attachedExtensionId: undefined,
       attachedToken: undefined,

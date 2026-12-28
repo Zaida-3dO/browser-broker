@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import { readEnvironment } from '../../src/config/environment.ts';
 import { StartupRefusal } from '../../src/errors.ts';
+import { absolutePath, BACK } from '../helpers/paths.ts';
 
 /**
  * The browser variables — the two lists, the attached trio, and the
@@ -17,9 +18,12 @@ import { StartupRefusal } from '../../src/errors.ts';
  * are the load-bearing part, not the happy path** — a build that read the
  * lists correctly and enforced nothing would have reversed §6 by accident,
  * which is the specific outcome §6 names. §13n adds the attached kind with
- * its own cap of one and two tokens; the same doctrine applies there with
- * more force, because a browser somebody did not mean to expose is the worst
- * misconfiguration this configuration file can produce.
+ * its own cap and two tokens; §13s raises that cap to three and gives each
+ * attached name the facts that make it a browser of its own — a profile
+ * directory beside the binary — and refuses two names that resolve to one
+ * browser. The same doctrine applies there with more force, because a
+ * browser somebody did not mean to expose is the worst misconfiguration this
+ * configuration file can produce.
  *
  * ── Why every refusal assertion names the offending entry ───────────────
  *
@@ -34,8 +38,18 @@ import { StartupRefusal } from '../../src/errors.ts';
 
 const home = (): string => path.join(path.sep, 'home', 'someone');
 
-const read = (env: Record<string, string>): ReturnType<typeof readEnvironment> =>
-  readEnvironment({ env, homedir: home, platform: 'linux' });
+/**
+ * The reader under test, with the injection points a test needs and no more.
+ *
+ * `fileExists` is injectable for the same reason `browser-path.test.ts`
+ * injects it: a test configuring two binaries must not depend on what happens
+ * to be installed on the machine running it, in either direction.
+ */
+const read = (
+  env: Record<string, string>,
+  options: { fileExists?: (candidate: string) => boolean } = {},
+): ReturnType<typeof readEnvironment> =>
+  readEnvironment({ env, homedir: home, platform: 'linux', ...options });
 
 /** The refusal, so its message can be read rather than merely its existence. */
 function refusalFrom(env: Record<string, string>): StartupRefusal {
@@ -200,25 +214,202 @@ test('one attached browser with an extension id is read', () => {
   assert.equal(environment.attachedExtensionId, GOOD_EXTENSION_ID);
 });
 
-test('a second attached browser is refused, and the cap is stated', () => {
-  // One installation's relay answers for one browser; a second name would
-  // describe a second machine this build cannot address separately.
+test('a fourth attached name is refused, and the cap is stated', () => {
+  // §13s raised the cap from one to three, and the cap is still the cap:
+  // the bound is what keeps §6's fear away, so a fourth name is refused
+  // rather than truncated. The list reader runs before any fact check, so
+  // these bare names reach the cap refusal.
+  const refusal = refusalFrom({
+    BROKER_ATTACHED_BROWSERS: 'desktop,laptop,tablet,server',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+  });
+  assert.match(refusal.message, /BROKER_ATTACHED_BROWSERS/);
+  assert.match(refusal.message, /the most it may name is 3/);
+});
+
+test('exactly three attached names is accepted, so the cap is three rather than two', () => {
+  // The passing-side boundary. Without it, the refusal above cannot tell an
+  // off-by-one from the decision. Each name carries a profile directory of
+  // its own, so the three are three browsers and not one browser described
+  // three times — the distinctness rule below pins that half.
+  const environment = read({
+    BROKER_ATTACHED_BROWSERS: 'desktop,laptop,tablet',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: 'Default',
+    BROKER_BROWSER_LAPTOP_PROFILE: 'Profile 1',
+    BROKER_BROWSER_TABLET_PROFILE: 'Profile 2',
+  });
+  assert.equal(environment.attachedBrowsers.length, 3);
+});
+
+// ── Two names, one browser: the distinctness rule (§13s) ─────────────────
+//
+// The rule the lifted cap depends on. A name is what a caller claims by, the
+// store's key and the tab group's label; two names whose binary and profile
+// directory agree are one browser described twice, and the list would say a
+// number it does not have — the name-list reader's duplicate refusal, one
+// level over. So it is refused at startup, and the sentence carries the way
+// out rather than only the complaint.
+
+test('two attached names over one browser are refused, naming both and the way out', () => {
   const refusal = refusalFrom({
     BROKER_ATTACHED_BROWSERS: 'desktop,laptop',
     BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
   });
-  assert.match(refusal.message, /BROKER_ATTACHED_BROWSERS/);
-  assert.match(refusal.message, /the most it may name is 1/);
+  assert.match(refusal.message, /desktop/);
+  assert.match(refusal.message, /laptop/);
+  assert.match(refusal.message, /same browser/);
+  // The way out is in the sentence: a profile directory of each one's own, a
+  // different binary, or one name.
+  assert.match(refusal.message, /BROKER_BROWSER_<NAME>_PROFILE/);
+  assert.match(refusal.message, /BROKER_BROWSER_<NAME>_PATH/);
 });
 
-test('exactly one attached browser is accepted, so the cap is one rather than zero', () => {
-  // The passing-side boundary. Without it, the refusal above cannot tell an
-  // off-by-one from the decision.
+test('two attached names given the same explicit profile are refused too', () => {
+  // The comparison is on the facts, not on their absence: two names both
+  // pointed at one named profile are the same browser however explicitly.
+  const refusal = refusalFrom({
+    BROKER_ATTACHED_BROWSERS: 'desktop,laptop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: 'Default',
+    BROKER_BROWSER_LAPTOP_PROFILE: 'Default',
+  });
+  assert.match(refusal.message, /desktop/);
+  assert.match(refusal.message, /laptop/);
+});
+
+test('two attached names with different profile directories are two browsers', () => {
+  // The owner's configuration: one binary, two profiles, two names. This is
+  // the passing side of the distinctness rule — without it, a build that
+  // refused every second name would pass the refusals above.
+  const environment = read({
+    BROKER_ATTACHED_BROWSERS: 'desktop,laptop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: 'Default',
+    BROKER_BROWSER_LAPTOP_PROFILE: 'Profile 1',
+  });
+  assert.deepEqual([...environment.attachedBrowsers], ['desktop', 'laptop']);
+  assert.equal(environment.attachedProfiles.get('desktop'), 'Default');
+  assert.equal(environment.attachedProfiles.get('laptop'), 'Profile 1');
+});
+
+test('two attached names with different binaries are two browsers, profile directories optional', () => {
+  // The other owner configuration: two browsers, each with its own binary,
+  // each on its own default profile. The rule is distinctness of the
+  // (binary, profile) pair — not "every name must carry a profile".
+  const one = absolutePath('opt', 'a-browser', 'browser');
+  const other = absolutePath('opt', 'another-browser', 'browser');
+  const environment = read(
+    {
+      BROKER_ATTACHED_BROWSERS: 'desktop,laptop',
+      BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+      BROKER_BROWSER_DESKTOP_PATH: one,
+      BROKER_BROWSER_LAPTOP_PATH: other,
+    },
+    { fileExists: () => true },
+  );
+  assert.equal(environment.browserPaths.get('desktop'), one);
+  assert.equal(environment.browserPaths.get('laptop'), other);
+  assert.equal(environment.attachedProfiles.size, 0);
+});
+
+test('one attached name with a profile and one without are two browsers', () => {
+  // The indeterminate pair the rule lets through: one name says which
+  // profile, the other says nothing and takes the browser's own default.
+  // The configuration said something about one and nothing about the other;
+  // refusing would be refusing a configuration nobody can be told is wrong.
+  const environment = read({
+    BROKER_ATTACHED_BROWSERS: 'desktop,laptop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_LAPTOP_PROFILE: 'Profile 1',
+  });
+  assert.equal(environment.attachedProfiles.size, 1);
+});
+
+// ── The profile family: BROKER_BROWSER_<NAME>_PROFILE (§13s) ─────────────
+
+test('an unset profile leaves the name absent from the map — the browser’s own default profile', () => {
   const environment = read({
     BROKER_ATTACHED_BROWSERS: 'desktop',
     BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
   });
-  assert.equal(environment.attachedBrowsers.length, 1);
+  assert.equal(environment.attachedProfiles.get('desktop'), undefined);
+});
+
+test('a configured profile directory is kept as written, spaces included', () => {
+  // The value is the browser's own word for one of its profiles — `Profile 1`
+  // is a name the browser mints, and rewriting it is a guess about what the
+  // operator typed. Trimmed at the ends, verbatim in between.
+  const environment = read({
+    BROKER_ATTACHED_BROWSERS: 'desktop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: '  Profile 1  ',
+  });
+  assert.equal(environment.attachedProfiles.get('desktop'), 'Profile 1');
+});
+
+test('a blank profile refuses, naming the variable and saying what unset means', () => {
+  const refusal = refusalFrom({
+    BROKER_ATTACHED_BROWSERS: 'desktop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: '   ',
+  });
+  assert.match(refusal.message, /BROKER_BROWSER_DESKTOP_PROFILE/);
+  assert.match(refusal.message, /default profile/);
+});
+
+test('a profile carrying a null byte refuses, naming the variable', () => {
+  const refusal = refusalFrom({
+    BROKER_ATTACHED_BROWSERS: 'desktop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_DESKTOP_PROFILE: `Default${String.fromCharCode(0)}`,
+  });
+  assert.match(refusal.message, /BROKER_BROWSER_DESKTOP_PROFILE/);
+});
+
+test('a profile carrying a path separator refuses — it is not a name inside the user-data directory', () => {
+  for (const bad of ['Default/Profile 1', `..${BACK}elsewhere`, 'a/b/c']) {
+    const refusal = refusalFrom({
+      BROKER_ATTACHED_BROWSERS: 'desktop',
+      BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+      BROKER_BROWSER_DESKTOP_PROFILE: bad,
+    });
+    assert.match(refusal.message, /BROKER_BROWSER_DESKTOP_PROFILE/, `${bad}`);
+  }
+});
+
+test('a profile that is only a dot segment refuses', () => {
+  // `.` and `..` carry no separator but are not names inside any directory.
+  for (const bad of ['.', '..']) {
+    const refusal = refusalFrom({
+      BROKER_ATTACHED_BROWSERS: 'desktop',
+      BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+      BROKER_BROWSER_DESKTOP_PROFILE: bad,
+    });
+    assert.match(refusal.message, /BROKER_BROWSER_DESKTOP_PROFILE/, `${bad}`);
+  }
+});
+
+test('a profile variable for a configured launched browser refuses, naming the variable', () => {
+  // A launched browser's profile directory is computed from the profile root
+  // and its name (§1.2), so there is nothing to select — and a configured
+  // value that is quietly ignored is worse than an absent one, because the
+  // operator believes the mechanism is live.
+  const signedIn = refusalFrom({ BROKER_BROWSER_REGULAR_PROFILE: 'Default' });
+  assert.match(signedIn.message, /BROKER_BROWSER_REGULAR_PROFILE/);
+  const cleanRoom = refusalFrom({ BROKER_BROWSER_PRIVATE_PROFILE: 'Default' });
+  assert.match(cleanRoom.message, /BROKER_BROWSER_PRIVATE_PROFILE/);
+});
+
+test('a profile variable naming a browser nothing configured is ignored, not refused', () => {
+  // §6.3, the same rule the binary family is left by: a leftover from a
+  // renamed browser is not a reason to refuse to start.
+  const environment = read({
+    BROKER_ATTACHED_BROWSERS: 'desktop',
+    BROKER_ATTACHED_EXTENSION_ID: GOOD_EXTENSION_ID,
+    BROKER_BROWSER_NOTCONFIGURED_PROFILE: 'Default',
+  });
+  assert.equal(environment.attachedProfiles.size, 0);
 });
 
 test('an attached name also written in a regular list is refused, naming both keys', () => {

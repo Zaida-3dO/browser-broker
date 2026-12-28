@@ -580,6 +580,13 @@ async function acquireAttached(
   // refuses `attached.no_binary` — the doctor's row stops being a note and
   // becomes a requirement.
   const browserPath = options.environment.browserPaths.get(browser);
+  // The profile directory `BROKER_BROWSER_<NAME>_PROFILE` names for this
+  // attached browser (§13s) — which profile of a person's browser the connect
+  // page opens in. Absent, the browser's own default profile is used: the
+  // single-profile case needs no configuration, and two names that would
+  // resolve to one profile already refused the spawn back in
+  // `config/environment.ts`.
+  const profileDirectory = options.environment.attachedProfiles.get(browser);
   const open = options.attachedOpener ?? openAttachedSession;
   return open({
     browser,
@@ -587,6 +594,7 @@ async function acquireAttached(
     extensionId,
     ...(token === undefined ? {} : { token }),
     ...(browserPath === undefined ? {} : { browserPath }),
+    ...(profileDirectory === undefined ? {} : { profileDirectory }),
     ...(options.artifacts === undefined
       ? {}
       : { outputDirectory: path.join(options.artifacts.root, 'snapshots') }),
