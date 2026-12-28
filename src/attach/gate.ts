@@ -84,7 +84,9 @@ export const NAVIGATION_KEYS: readonly string[] = [
  * ordinary, closing an account is not.
  *
  * One table, extended over time as the plan puts it. When a word is added,
- * its near-miss gets a row beside it.
+ * its near-miss gets a row beside it. A word's generated forms can also be
+ * narrowed when a form names the object rather than the act ({@link
+ * EXCLUDED_FORMS}).
  */
 export const CONSEQUENCE_WORDS: readonly string[] = [
   'pay',
@@ -191,10 +193,27 @@ function inflections(word: string): string[] {
   return [...forms];
 }
 
-const CONSEQUENCE_FORMS: ReadonlySet<string> = new Set([
-  ...CONSEQUENCE_WORDS.flatMap(inflections),
-  ...IRREGULAR_FORMS,
-]);
+/**
+ * Generated forms the table deliberately does not keep — the mirror of
+ * {@link IRREGULAR_FORMS}, which adds the forms the inflections do not
+ * reach. A form belongs here when it names something other than the act.
+ * The bare plural of an action verb is a countable object, and a product
+ * page is full of them: "blocks" is what a shelf holds, while the act of
+ * blocking is "Block", "Blocked" or "Blocking", and all three stay. The
+ * word itself stays in {@link CONSEQUENCE_WORDS}; the other shape was
+ * weighed — a pair like `block + user` would free the plural too, but a
+ * pair matches exact tokens, so the bare "Block" button and every -ed and
+ * -ing form would leave the table with it. One form out, not the word. The
+ * near-miss the dropped form frees gets its row beside the word in the
+ * test, as the table's own rule asks.
+ */
+const EXCLUDED_FORMS: ReadonlySet<string> = new Set(['blocks']);
+
+const CONSEQUENCE_FORMS: ReadonlySet<string> = new Set(
+  [...CONSEQUENCE_WORDS.flatMap(inflections), ...IRREGULAR_FORMS].filter(
+    (form) => !EXCLUDED_FORMS.has(form),
+  ),
+);
 
 /**
  * Word pairs that only fire together: the first names the act, the second

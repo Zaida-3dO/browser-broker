@@ -778,6 +778,8 @@ const rows: Row[] = [
     'Dispute',
     'Archive',
     'Block user',
+    'Blocked',
+    'Blocking',
     'Unfollow',
     'Check out',
     'Top up',
@@ -810,6 +812,9 @@ const rows: Row[] = [
     'Disarray',
     'Architecture',
     'Blockbuster',
+    // The bare plural of the act names the object, not the act: a product
+    // noun wears "blocks", and that one generated form is off the table.
+    'Building blocks',
     'Reporter',
     'Follow',
     'Check in',
@@ -1215,6 +1220,15 @@ test('the consequential table is the exported one the rows walked', () => {
   assert.ok(
     CONSEQUENCE_PAIRS.some(([a, b]) => a === 'close' && b === 'account'),
     'close+account is the pair, "Close" alone pinned above as ordinary',
+  );
+  assert.ok(
+    CONSEQUENCE_WORDS.includes('block'),
+    'block falls as a word of the table, not a pair: the act fires on the word alone, "Block user" included',
+  );
+  assert.equal(
+    isConsequentialText('blocks'),
+    false,
+    'the bare plural names the object, not the act — "Building blocks" pinned above as the near-miss',
   );
 });
 
