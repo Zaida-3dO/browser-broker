@@ -761,6 +761,33 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         description:
           'An earlier capture to diff against. The diff rides here rather than being its own tool.',
       },
+      // The proof that a `compare_to` capture taken under an **ended claim**
+      // is the caller's own. A release ends a claim and a re-claim mints a
+      // new one, and nothing stored links the two, so the key in hand says
+      // nothing about the earlier claim — the earlier key is the one thing a
+      // caller has that a stranger cannot forge, and presenting it *is* the
+      // proof (ownership is checked against the stored hash of it, never
+      // asserted).
+      //
+      // **Any key that is not the one that took the capture is answered
+      // exactly like no key at all** — the same non-disclosing sentence, so
+      // probing with guessed keys tells an attacker nothing it did not already
+      // know. That is the same reasoning that governs `compare_to` itself
+      // (§1.9).
+      //
+      // The declaration is what makes the capability reachable on this route:
+      // the surface refuses undeclared arguments by name, so a proof argument
+      // left undeclared turns a working capability into a refusal that says
+      // the argument does not exist.
+      {
+        name: 'compare_to_key',
+        type: 'string',
+        required: false,
+        description:
+          'With compare_to: the lease key of the earlier claim that took it — the proof the ' +
+          'capture is yours even after that claim has ended. Any other key is answered exactly ' +
+          'like no key at all.',
+      },
       {
         name: 'tier',
         type: 'string',

@@ -865,3 +865,183 @@ test('an unrecognised key proves nothing and is answered exactly like no key at 
     assert.match(comparison.explanation ?? '', /no capture with the identifier/i);
   });
 });
+
+/**
+ * ══════════════════════════════════════════════════════════════════════════
+ * THE SAME DECISION ACROSS THE ROUTE BOUNDARY
+ * ══════════════════════════════════════════════════════════════════════════
+ *
+ * The tests above call `broker.capture` with the service's own vocabulary.
+ * These drive the same decision through the **route** — the layer that
+ * translates a caller's argument names into that vocabulary — because the
+ * proof argument's declaration lives on the tool surface, and a capability
+ * reachable only one layer below the surface is a capability that surface
+ * refuses by name.
+ *
+ * The conformance case in `src/adapter/conformance/cases.ts` covers the same
+ * ground across every route and asserts the call is accepted and a comparison
+ * is present; what only these tests can assert is the **value** — `diffed`
+ * true for the caller's own proven capture, false and non-disclosing for
+ * everyone else — and the row each answer writes. Presence of `comparison`
+ * cannot carry that: a dropped proof argument still runs a comparison, it
+ * just runs it as though no key had been presented.
+ */
+
+test('compare_to_key survives the route boundary, in the spelling each surface uses', async () => {
+  const clean = cleanPair();
+
+  // Both spellings, for the same reason `compare_to` is driven in both: a
+  // tool call carries `compare_to_key`, and the command line's
+  // `--compare-to-key` normalises to the same key. The camel spelling is the
+  // service's own vocabulary, for a caller driving the dispatcher in process.
+  for (const spelling of ['compare_to_key', 'compareToKey'] as const) {
+    await withBroker(async (fixture) => {
+      // The baseline, taken under a claim the caller then gives back — the
+      // state the proof exists for.
+      const before = await grantedLease(fixture);
+      const beforeDriver = imageServingSession([clean.earlier], 'before');
+      const baseline = await fixture.broker.capture({
+        key: before.key,
+        tabId: before.tabId,
+        session: () => beforeDriver.session,
+        artifacts: fixture.artifacts,
+      });
+      const baselineCaptureId = baseline.capture?.captureId;
+      assert.ok(baselineCaptureId !== undefined, 'the baseline capture must have been written');
+
+      await fixture.broker.release({ key: before.key });
+
+      const after = await grantedLease(fixture);
+      const afterDriver = imageServingSession([clean.current], 'after');
+      const service = routeService(fixture, afterDriver.session);
+
+      const value = await throughTheBridge(service, {
+        lease_key: after.key,
+        compare_to: baselineCaptureId,
+        [spelling]: before.key,
+      });
+
+      // Asserted first, for the reason the cross-lease test above gives: a
+      // capture that died in after-commit work also returns no comparison.
+      assert.equal(
+        value['pageDriven'],
+        true,
+        'the capture itself must have succeeded, or a missing comparison proves nothing',
+      );
+
+      const comparison = value['comparison'] as { diffed: boolean } | undefined;
+      assert.ok(
+        comparison !== undefined,
+        `${spelling} must reach the service: a surface that declares the argument and drops it tells the caller a diff was run when none was`,
+      );
+      assert.equal(
+        comparison.diffed,
+        true,
+        'the proof did not reach the comparison: a caller could not compare against its own earlier capture across a release',
+      );
+
+      // The physical side effect, read through the second connection: the row
+      // the diff wrote, naming the capture it compared against.
+      const rows = committedComparisons(fixture);
+      assert.equal(rows.length, 1, 'the comparison that ran must have written its row');
+      assert.equal(rows[0]?.target_capture_id, baselineCaptureId);
+    });
+  }
+});
+
+test('a stranger’s capture through the route is still not comparable, even with the caller’s own key', async () => {
+  const clean = cleanPair();
+
+  await withBroker(async (fixture) => {
+    const mine = await grantedLease(fixture);
+    const theirs = await grantedLease(fixture);
+    const theirDriver = imageServingSession([clean.earlier], 'theirs');
+    const myDriver = imageServingSession([clean.current], 'mine');
+
+    const theirCapture = await fixture.broker.capture({
+      key: theirs.key,
+      tabId: theirs.tabId,
+      session: () => theirDriver.session,
+      artifacts: fixture.artifacts,
+    });
+    const theirCaptureId = theirCapture.capture?.captureId;
+    assert.ok(theirCaptureId !== undefined, 'the stranger’s capture must have been written');
+
+    const service = routeService(fixture, myDriver.session);
+    const value = await throughTheBridge(service, {
+      lease_key: mine.key,
+      compare_to: theirCaptureId,
+      // **A key the caller genuinely holds — its own.** Presenting a valid key
+      // does not make a capture yours; only presenting the key of the claim
+      // that TOOK it does.
+      compare_to_key: mine.key,
+    });
+
+    assert.equal(
+      value['pageDriven'],
+      true,
+      'the capture itself must have succeeded, or the missing comparison proves nothing about ownership',
+    );
+
+    const comparison = value['comparison'] as { diffed: boolean; explanation?: string } | undefined;
+    assert.ok(comparison !== undefined);
+    assert.equal(
+      comparison.diffed,
+      false,
+      'another lease’s capture became readable through the route',
+    );
+    // The identical non-disclosing sentence, unchanged by the widening.
+    assert.match(comparison.explanation ?? '', /no capture with the identifier/i);
+    assert.equal(
+      committedComparisons(fixture).length,
+      0,
+      'a comparison that did not run writes no row',
+    );
+  });
+});
+
+test('an unrecognised key through the route is answered exactly like no key at all', async () => {
+  const clean = cleanPair();
+
+  await withBroker(async (fixture) => {
+    const mine = await grantedLease(fixture);
+    const theirs = await grantedLease(fixture);
+    const theirDriver = imageServingSession([clean.earlier], 'theirs');
+    const myDriver = imageServingSession([clean.current], 'mine');
+
+    const theirCapture = await fixture.broker.capture({
+      key: theirs.key,
+      tabId: theirs.tabId,
+      session: () => theirDriver.session,
+      artifacts: fixture.artifacts,
+    });
+    const theirCaptureId = theirCapture.capture?.captureId;
+    assert.ok(theirCaptureId !== undefined, 'the stranger’s capture must have been written');
+
+    const service = routeService(fixture, myDriver.session);
+    const value = await throughTheBridge(service, {
+      lease_key: mine.key,
+      compare_to: theirCaptureId,
+      // A guess. It resolves to no claim at all, so it adds nothing to the
+      // proven set — which is what makes probing with invented keys useless
+      // rather than merely difficult.
+      compare_to_key: 'not-a-key-anybody-was-ever-issued',
+    });
+
+    assert.equal(
+      value['pageDriven'],
+      true,
+      'the capture itself must have succeeded, or the missing comparison proves nothing',
+    );
+
+    const comparison = value['comparison'] as { diffed: boolean; explanation?: string } | undefined;
+    assert.ok(comparison !== undefined);
+    assert.equal(comparison.diffed, false, 'an invented key unlocked a capture through the route');
+    assert.match(comparison.explanation ?? '', /no capture with the identifier/i);
+    assert.equal(
+      committedComparisons(fixture).length,
+      0,
+      'a comparison that did not run writes no row',
+    );
+  });
+});

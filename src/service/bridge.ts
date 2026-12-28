@@ -384,15 +384,13 @@ export function serviceFor(options: BridgeOptions): BrokerService {
         // comparison and nothing saying why.
         const compareTo = argument(args, 'compare_to', 'compareTo');
         // The proof that a `compare_to` capture from an ended claim is the
-        // caller's own (item b0d1d20d). `--compare-to-key` on the command
+        // caller's own: the earlier claim's key, presented because nothing
+        // stored links the two claims and the key is the one thing the caller
+        // has that a stranger cannot forge. `--compare-to-key` on the command
         // line normalises to `compare_to_key` the same way `--compare-to`
-        // does, so it arrives here under that name.
-        //
-        // **Not declared on the MCP tool surface**, deliberately: that
-        // surface refuses undeclared arguments, and adding the declaration
-        // touches `tools.ts`, which another crew owns this round. The
-        // capability is complete and reachable from the command line; the one
-        // declaration is a follow-up.
+        // does, so every route arrives here under that name, and the tool
+        // surface declares it (`tools.ts`) rather than refusing it as an
+        // undeclared argument.
         const compareToKey = argument(args, 'compare_to_key', 'compareToKey');
         // The resolution rung and the written justification the top rung
         // requires. **Coercion only, never validation**, the same split the

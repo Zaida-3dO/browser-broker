@@ -254,6 +254,110 @@ const withARequestedSignIn: CaseSeed = {
   },
 };
 
+/**
+ * A caller's own earlier capture, taken under a claim that has **ended**, plus
+ * a fresh live lease to compare from.
+ *
+ * ── Why comparing across a release needs a seed of its own ───────────────
+ *
+ * A release ends a claim and a re-claim mints a new one, and nothing stored
+ * links the two: the earlier capture's only home after that is the proof the
+ * caller still holds — the key of the claim that took it. A case names one
+ * operation and one input, so it cannot express the two claims, and the first
+ * claim, its capture and the release happen here, which is what a seed is for.
+ *
+ * **Everything goes through the service**, exactly like every other seed: the
+ * baseline capture is a real capture the service wrote and the ended claim is
+ * a real release, so the case runs against state the product produced rather
+ * than rows a fixture inserted.
+ *
+ * Three values come back substituted into the case's input: the fresh lease's
+ * key, the baseline capture's identifier, and the ended claim's key. Like
+ * every keyed seed this one can only hand the key over from here — a lease key
+ * is returned once by the claim that minted it and is not recoverable (§2.2).
+ */
+const withAnEarlierCaptureOfItsOwn: CaseSeed = {
+  apply: async (service) => {
+    const before = await service.perform({
+      operation: 'claim',
+      adapter: 'conformance',
+      arguments: {
+        session_id: 'conformance-cross-release-seed',
+        browser: 'regular',
+        purpose: 'conformance: a lease that will take the baseline capture',
+      },
+    });
+    if (before.outcome !== 'accepted') {
+      throw new Error(`the seed could not obtain the first lease: ${before.rule}`);
+    }
+    // The same reading `withALiveLease` makes: the transport accepted, and
+    // underneath it the claim was **granted** rather than queued, so the
+    // capture below has a tab to take a picture of.
+    if (before.value['outcome'] !== 'granted') {
+      throw new Error(
+        `the seed obtained a lease that is not live: the service answered ` +
+          `'${String(before.value['outcome'])}' rather than 'granted'.`,
+      );
+    }
+    const beforeKey = before.value['key'];
+
+    const baseline = await service.perform({
+      operation: 'capture',
+      adapter: 'conformance',
+      arguments: { lease_key: beforeKey },
+    });
+    const baselineCapture =
+      baseline.outcome === 'accepted'
+        ? (baseline.value['capture'] as { captureId?: string } | undefined)
+        : undefined;
+    if (baselineCapture?.captureId === undefined) {
+      throw new Error(
+        `the seed could not take the baseline capture: ` +
+          `${baseline.outcome === 'accepted' ? 'the value carries no capture' : baseline.rule}. ` +
+          `The case would measure the setup rather than the comparison.`,
+      );
+    }
+
+    // The release that ends the claim — the state the key in hand cannot
+    // describe, and exactly what a caller that releases promptly leaves behind.
+    const released = await service.perform({
+      operation: 'release',
+      adapter: 'conformance',
+      arguments: { lease_key: beforeKey },
+    });
+    if (released.outcome !== 'accepted') {
+      throw new Error(`the seed could not release the first lease: ${released.rule}`);
+    }
+
+    // The fresh claim the comparison runs from. The release above freed its
+    // tab, so this is granted rather than queued.
+    const after = await service.perform({
+      operation: 'claim',
+      adapter: 'conformance',
+      arguments: {
+        session_id: 'conformance-cross-release-seed-2',
+        browser: 'regular',
+        purpose: 'conformance: the lease that will compare against the ended claim',
+      },
+    });
+    if (after.outcome !== 'accepted') {
+      throw new Error(`the seed could not obtain the second lease: ${after.rule}`);
+    }
+    if (after.value['outcome'] !== 'granted') {
+      throw new Error(
+        `the seed obtained a lease that is not live: the service answered ` +
+          `'${String(after.value['outcome'])}' rather than 'granted'.`,
+      );
+    }
+
+    return {
+      lease_key: after.value['key'],
+      compare_to: baselineCapture.captureId,
+      compare_to_key: beforeKey,
+    };
+  },
+};
+
 /** A key that was never issued — for the cases whose subject is `key.valid`. */
 const NOT_A_KEY = 'not-a-key';
 
@@ -613,6 +717,37 @@ export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
           ],
         },
       ],
+    },
+  },
+  {
+    name: 'capture: comparing against an earlier capture across a release',
+    operation: 'capture',
+    // ── The argument the tool surface used to refuse by name ──────────────
+    //
+    // The capability — comparing against a capture taken under a claim that
+    // has ended, proven by presenting that claim's key — was complete and
+    // reachable from the command line, but the tool surface **refused the
+    // argument that carries the proof as undeclared**, so an MCP caller got a
+    // refusal saying the argument does not exist, for a capability that does.
+    // This case is crossed with every route, and before the declaration it
+    // failed on the tool route exactly there — which is the parity property
+    // §8 exists for: the same capability, the same answer, through every door.
+    //
+    // **What it asserts, and what the route tests assert on top of it.**
+    // `comparison.diffed` being *present* says a comparison ran at all — the
+    // failure class this repository keeps finding is an accepted call that
+    // quietly skipped it. It cannot say the proof *worked* (`diffed` is also
+    // present, false, when the key proved nothing), and the effect baseline
+    // cannot be driven here because the seed is the only thing that can hand
+    // over the key. So the value assertion — `diffed` true, and the row it
+    // wrote — lives in `tests/service/capture-comparison.test.ts`, driven
+    // through the same route boundary. The two together are the claim; either
+    // alone would be the half that passes for the wrong reason.
+    seed: withAnEarlierCaptureOfItsOwn,
+    input: {},
+    expect: {
+      outcome: 'accepted',
+      valueFields: ['capture.captureId', 'comparison.diffed'],
     },
   },
   {
