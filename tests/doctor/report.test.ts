@@ -8,7 +8,7 @@ import Database from 'better-sqlite3';
 
 import { DOCTOR_EXIT, exitCodeFor } from '../../src/doctor/checks.ts';
 import {
-  browserIsRunning,
+  runningFromDiscoveryProbe,
   discoveryProbesFromStore,
   formatReport,
   readDiscoveryRecords,
@@ -372,18 +372,22 @@ describe('whether a browser is running, in three values', () => {
     // expression of the form `recorded === true && answered === true` yields
     // `false` when no probe was supplied, and `false` is what licenses the
     // negative sign-in verdict.
-    assert.equal(browserIsRunning(undefined), undefined, 'no probe was read as a measurement');
     assert.equal(
-      browserIsRunning({ recorded: true }),
+      runningFromDiscoveryProbe(undefined),
+      undefined,
+      'no probe was read as a measurement',
+    );
+    assert.equal(
+      runningFromDiscoveryProbe({ recorded: true }),
       undefined,
       'a record whose endpoint nobody reached was read as a measurement',
     );
 
     // A browser never launched is the one genuine negative a row supports.
-    assert.equal(browserIsRunning({ recorded: false }), false);
+    assert.equal(runningFromDiscoveryProbe({ recorded: false }), false);
     // And a probe that did reach the endpoint answers with what it found.
-    assert.equal(browserIsRunning({ recorded: true, answered: true }), true);
-    assert.equal(browserIsRunning({ recorded: true, answered: false }), false);
+    assert.equal(runningFromDiscoveryProbe({ recorded: true, answered: true }), true);
+    assert.equal(runningFromDiscoveryProbe({ recorded: true, answered: false }), false);
   });
 });
 

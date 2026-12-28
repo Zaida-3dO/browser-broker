@@ -107,6 +107,14 @@ export interface DoctorReport {
 /**
  * Whether a browser is live, from its discovery probe, in three values.
  *
+ * **The name says where the answer comes from** — a probe's reading of the
+ * store — because the browser module exports an async function that reaches
+ * the endpoint itself and answers the same question. Two same-named exports
+ * where one *measures* and one *reads a record of a measurement* is a future
+ * reader importing the wrong one and getting a plausible-looking answer at the
+ * wrong confidence level, which is precisely the confusion the three-valued
+ * shape exists to prevent.
+ *
  * Exported so the truth table is testable on its own: it is the expression
  * whose collapse to `boolean` hid the defect this module was fixed for, and a
  * two-valued version of it reads *no browser is running* on installations
@@ -120,7 +128,9 @@ export interface DoctorReport {
  *   and its presence is all a store read can establish.
  * - **A record, endpoint reached** — whatever the endpoint said.
  */
-export function browserIsRunning(probe: DiscoveryProbeResult | undefined): boolean | undefined {
+export function runningFromDiscoveryProbe(
+  probe: DiscoveryProbeResult | undefined,
+): boolean | undefined {
   if (probe === undefined) {
     return undefined;
   }
@@ -222,7 +232,7 @@ export function runDoctor(
   // one genuine `false` available from a row: nothing has been launched, so
   // nothing is running.
   const signInBrowser = SIGNABLE_BROWSER;
-  const browserRunning = browserIsRunning(probes.discovery?.[signInBrowser]);
+  const browserRunning = runningFromDiscoveryProbe(probes.discovery?.[signInBrowser]);
   checks.push(
     checkSignInSession(
       signInBrowser,

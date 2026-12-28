@@ -4,7 +4,11 @@ import type { BrokerService, OperationOutcome, OperationRequest } from '../adapt
 import type { OperationName } from '../adapter/operations.ts';
 import { resolveAutomationProbe } from '../browser/automation-probe.ts';
 import type { Environment } from '../config/environment.ts';
-import { browserIsRunning, discoveryProbesFromStore, runDoctor } from '../doctor/report.ts';
+import {
+  discoveryProbesFromStore,
+  runDoctor,
+  runningFromDiscoveryProbe,
+} from '../doctor/report.ts';
 import { inspectProfileSessionsForOrigin } from '../doctor/session.ts';
 import { BrokerError } from '../errors.ts';
 import {
@@ -530,13 +534,13 @@ export function serviceFor(options: BridgeOptions): BrokerService {
         // **The same three-valued liveness reading the doctor's sign-in
         // check uses, and for the same reason**: whether a browser is
         // running is what decides whether a zero read means *nothing
-        // flushed yet* or *no session stored* — see `browserIsRunning` in
-        // `doctor/report.ts`, and the measured fact behind it in
+        // flushed yet* or *no session stored* — see `runningFromDiscoveryProbe`
+        // in `doctor/report.ts`, and the measured fact behind it in
         // `doctor/session.ts`. `undefined` stays `undefined` all the way
         // down; a collapsed `false` is how this check once reported a
         // confident negative on installations nobody had asked about.
         const discovery = discoveryProbesFromStore(db);
-        const browserRunning = browserIsRunning(discovery?.[SIGNABLE_BROWSER]);
+        const browserRunning = runningFromDiscoveryProbe(discovery?.[SIGNABLE_BROWSER]);
         return profileSessionsAnswer(environment, argument(args, 'origin'), browserRunning);
       }
     }
