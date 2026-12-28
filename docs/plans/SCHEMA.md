@@ -2823,7 +2823,7 @@ a `detail` blob that could hold a rating and a note. Folding it in would add no 
 **What it does borrow is the ledger's cursor discipline:** a counter primary key, so reading
 "everything since I last looked" is the same one query it is everywhere else here.
 
-### 3.17 `browser_doctor` — the eleventh tool, and the only one that does not write
+### 3.17 `browser_doctor` — the only tool that does not write
 
 Takes nothing. Returns every precondition separately, each with its own status and, where it failed,
 what to do about it — the store, the schema version, the automation tool, the roots, each configured

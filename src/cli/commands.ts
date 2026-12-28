@@ -48,7 +48,7 @@ export interface CommandOption {
 }
 
 /**
- * Thirteen commands for thirteen tools (§5.3).
+ * Thirteen commands, one per operation but `doctor` (§5.3).
  *
  * ── Two of them are `broker sign in` and `broker sign in done` ──────────
  *
@@ -66,7 +66,7 @@ export interface CommandOption {
  * the shipped executable reaches the service.
  *
  * The diff rides on `capture` as an argument exactly as it does on the tool
- * surface (§3.11) rather than being an eleventh command, and the two removed
+ * surface (§3.11) rather than being a command of its own, and the two removed
  * tools are absent rather than deprecated (§3.1).
  */
 export const OPERATION_COMMANDS: readonly OperationCommand[] = [

@@ -8,7 +8,7 @@ import { BROWSER_CHOICE_GUIDANCE, PAGE_ACTIONS } from '../browser/driver.ts';
  *
  * `SCHEMA.md` §3.1 opens with it: every description here sits in a connected
  * session's context **on every turn**, whether or not anything calls the
- * tool. Eleven descriptions is the whole agent-facing documentation of this
+ * tool. Twelve descriptions is the whole agent-facing documentation of this
  * service and it is also a per-turn cost on every session, so each one is
  * written to be the shortest text that still prevents a wrong call.
  *
