@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,12 +8,17 @@ import { promisify } from 'node:util';
 
 import { run, serviceUnavailable } from '../../src/cli/index.ts';
 import { OPERATION_COMMANDS, STANDALONE_COMMANDS } from '../../src/cli/commands.ts';
-import { makeTempStore } from '../helpers/temp-store.ts';
+import { openStoreForDiagnosis } from '../../src/store/open.ts';
+import { readStoreVersion, stepSchema } from '../../src/store/schema/step.ts';
+import { EXPECTED_VERSION } from '../../src/store/schema/steps.ts';
+import { encodeMessage, METHODS, PROTOCOL_VERSION } from '../../src/tool/protocol.ts';
+import { makeTempStore, type TempStore } from '../helpers/temp-store.ts';
 import { sharePath } from '../helpers/paths.ts';
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const entryPoint = path.join(repositoryRoot, 'src', 'bin', 'broker.ts');
+const toolEntryPoint = path.join(repositoryRoot, 'src', 'bin', 'broker-tool.ts');
 
 interface Captured {
   readonly code: number;
@@ -30,6 +35,47 @@ async function drive(argv: string[], env: NodeJS.ProcessEnv): Promise<Captured> 
     streams: { out: (l) => out.push(l), err: (l) => err.push(l) },
   });
   return { code, out, err };
+}
+
+interface Spawned {
+  readonly code: number | null;
+  readonly out: string;
+  readonly err: string;
+}
+
+/**
+ * Spawn the tool shim against an **existing** store, write the given lines,
+ * close the pipe, collect the result.
+ *
+ * The store is supplied rather than created, because the state under test is
+ * a store this build cannot read — one the shim must meet as it is, not step
+ * first. The three environment keys are the ones every spawned case here
+ * sets, so a run on a machine with a store of its own cannot reach it.
+ */
+async function spawnToolSession(store: TempStore, lines: readonly string[]): Promise<Spawned> {
+  return await new Promise<Spawned>((resolve, reject) => {
+    const child = spawn(process.execPath, [toolEntryPoint], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        BROKER_DB: store.environment.databasePath,
+        BROKER_ARTIFACTS_ROOT: store.environment.artifactsRoot,
+        BROKER_PROFILE_ROOT: store.environment.profileRoot,
+      },
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, out, err }));
+
+    for (const line of lines) {
+      child.stdin.write(`${line}\n`);
+    }
+    // Closing the pipe is the caller going away. The session must end.
+    child.stdin.end();
+  });
 }
 
 test('the bare invocation opens the store, steps the schema and exits zero', async () => {
@@ -323,8 +369,8 @@ test('a network store location refuses the spawn', async () => {
 });
 
 test('the executable entry point spawns, creates the store and exits zero', async () => {
-  // The one spawned test, and the seed of the clean-checkout install-and-run
-  // row: a real process, with only the store location set, proving the wiring
+  // A spawned test, and the seed of the clean-checkout install-and-run row:
+  // a real process, with only the store location set, proving the wiring
   // rather than the logic.
   const temp = makeTempStore();
   try {
@@ -333,6 +379,158 @@ test('the executable entry point spawns, creates the store and exits zero', asyn
     });
     assert.ok(fs.existsSync(temp.environment.databasePath));
     assert.match(stdout, /schema:/);
+  } finally {
+    temp.remove();
+  }
+});
+
+test('a stale build answers every tool call with the startup rule, the build and the way out', async () => {
+  // ── The defect this pins ──────────────────────────────────────────────
+  //
+  // A build older than the store it was pointed at used to answer every call
+  // `service.not_built` — a misleading reason that sent callers looking for
+  // a missing feature when the real problem was a launcher pinned to an
+  // older build than the store. The refusal now names the startup rule, the
+  // build that refused, and the way out, on every call, over the real wire.
+  //
+  // **Why this is a spawn and not an in-process case:** the wiring under test
+  // is what the shim does at startup — the catch that turns the thrown
+  // refusal into the service it serves — and that code runs once, at module
+  // load, in the process the caller spawns. Nothing that imports the shim can
+  // observe it, and a case composed in-process would assert this file's own
+  // assembly rather than the shipped one. The message shapes themselves are
+  // pinned in process above; what only a spawn can reach is that the shipped
+  // shim actually passes them.
+  const temp = makeTempStore();
+  try {
+    // A store a newer build has already stepped: the ordinary stale-copy
+    // situation. Derived rather than written as a literal, because the
+    // assertion is "a build refuses a store newer than itself", not "a build
+    // refuses one particular version".
+    const seeded = openStoreForDiagnosis(temp.environment);
+    await stepSchema(seeded.db);
+    seeded.db.pragma(`user_version = ${EXPECTED_VERSION + 1}`);
+    seeded.close();
+
+    const manifest = await import('../../package.json', { with: { type: 'json' } });
+    const buildVersion = String(manifest.default.version);
+
+    const result = await spawnToolSession(temp, [
+      encodeMessage({
+        id: 1,
+        method: METHODS.initialize,
+        params: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'a-test-client', version: '1.0.0' },
+        },
+      }),
+      encodeMessage({
+        id: 2,
+        method: METHODS.callTool,
+        params: { name: 'browser_doctor', arguments: {} },
+      }),
+      encodeMessage({
+        id: 3,
+        method: METHODS.callTool,
+        params: {
+          name: 'browser_claim',
+          arguments: { session_id: 'a-session', purpose: 'a purpose' },
+        },
+      }),
+    ]);
+
+    // The session served and exited cleanly: a failed startup degrades the
+    // service, it does not kill the process.
+    assert.equal(result.code, 0, `the session did not exit cleanly: ${result.err}`);
+
+    // The refusal reached the error stream too — the half a person running
+    // the process by hand reads.
+    assert.match(result.err, /refused \(startup\.schema_stepped\)/);
+    assert.ok(result.err.includes(`schema version ${String(EXPECTED_VERSION + 1)}`), result.err);
+
+    const lines = result.out.trim().split('\n');
+    assert.equal(lines.length, 3, `expected three responses, got: ${result.out}`);
+    // The count asserted above is what makes the tuple below safe: three
+    // responses, parsed, in the order they were asked for.
+    const [initialized, doctor, claim] = lines.map(
+      (line) => JSON.parse(line) as Record<string, unknown>,
+    ) as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>];
+    assert.deepEqual(
+      [initialized['id'], doctor['id'], claim['id']],
+      [1, 2, 3],
+      'responses did not correlate with their requests',
+    );
+
+    // The handshake still answered: the caller gets a session it can read
+    // rather than a process that vanished.
+    const serverInfo = (initialized['result'] as { serverInfo?: { name?: string } } | undefined)
+      ?.serverInfo;
+    assert.equal(serverInfo?.name, 'browser-broker');
+
+    for (const [response, tool, operation] of [
+      [doctor, 'browser_doctor', 'doctor'],
+      [claim, 'browser_claim', 'claim'],
+    ] as const) {
+      // A refusal is a result carrying a refusal, never a protocol error —
+      // the distinction a caller retries on.
+      assert.equal(response['error'], undefined, `${tool} came back as a protocol error`);
+      const payload = response['result'] as {
+        isError?: boolean;
+        content?: { type: string; text: string }[];
+        structuredContent?: { outcome?: string; code?: string; rule?: string; message?: string };
+      };
+      assert.equal(payload?.isError, true, `${tool} was not flagged as an error`);
+
+      const structured = payload?.structuredContent;
+      assert.equal(structured?.outcome, 'refused');
+      // The code says the service could not run; the rule says why. The
+      // misleading `service.not_built` is the reason the defect shipped.
+      assert.equal(structured?.code, 'service_unavailable');
+      assert.equal(structured?.rule, 'startup.schema_stepped');
+
+      const message = structured?.message ?? '';
+      // The build that refused, the call that was not run, the schema
+      // versions the refusal stated, and the way out this rule gets.
+      assert.ok(message.includes(`build ${buildVersion}`), message);
+      assert.ok(message.includes(`"${operation}" was not run`), message);
+      assert.ok(message.includes(`schema version ${String(EXPECTED_VERSION + 1)}`), message);
+      assert.ok(message.includes(`version ${String(EXPECTED_VERSION)}`), message);
+      assert.match(message, /\.mcp\.json/, message);
+      assert.match(message, /launch a current build/, message);
+      assert.match(message, /Nothing was changed in the store/, message);
+      assert.doesNotMatch(message, /not built|not present/, message);
+
+      // The text half a model reads carries the same answer.
+      const text = payload?.content?.[0]?.text ?? '';
+      assert.ok(text.includes('startup.schema_stepped'), text);
+      assert.ok(text.includes(`"${operation}" was not run`), text);
+    }
+
+    // ── The physical side, per the rejection rule ────────────────────────
+    //
+    // A refusal asserts the response *and* that nothing happened. The store
+    // was neither downgraded nor stepped, no claim row and no tab row was
+    // written, and no installation work happened around the store: the
+    // refused build read the version and touched nothing else.
+    const after = openStoreForDiagnosis(temp.environment);
+    try {
+      assert.equal(readStoreVersion(after.db), EXPECTED_VERSION + 1);
+      const rowCount = (table: string): number =>
+        (after.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+      assert.equal(rowCount('claims'), 0);
+      assert.equal(rowCount('tabs'), 0);
+    } finally {
+      after.close();
+    }
+    assert.ok(
+      !fs.existsSync(temp.environment.artifactsRoot),
+      'the refused spawn created an artefacts root',
+    );
+    assert.ok(
+      !fs.existsSync(temp.environment.profileRoot),
+      'the refused spawn created a profile root',
+    );
   } finally {
     temp.remove();
   }

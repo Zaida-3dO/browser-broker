@@ -3655,6 +3655,16 @@ ago, and has been drifting since.
 | `setup.profile_never_destroyed` | Setup creates a profile that is absent and uses one that is present | Refuse to launch rather than recreate. A recreated profile is a person silently signed out (§1.2d) |
 | `keeper.present` | Each browser has its keeper tab open before any lease is granted against it (§3.15) | Refuse to serve that browser. **Measured**: headed, closing the last remaining tab kills the browser within about half a second — and the signed-in browser is headed |
 
+**And when one of these fires, every call on the served surface says why.**
+A caller that spawned this process never reads its error stream, so the first
+answer it gets has to carry the cause: the rule that refused, the build's
+version, and the way out that rule names — for a store newer than the build,
+a launcher pinned to an older release. Answering such a build's calls
+`service.not_built` instead sends the reader looking for a missing feature:
+that rule states how a build was assembled (§7.1), not that it could not
+start. The command line gives the same refusal on its error stream, naming
+the rule, with an exit code of its own.
+
 ### 7.3 Checked by the build — the service refuses to ship
 
 These prohibitions cannot be checked at run time, because the correct behaviour is that the call
