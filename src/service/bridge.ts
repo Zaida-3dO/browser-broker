@@ -577,6 +577,11 @@ export function serviceFor(options: BridgeOptions): BrokerService {
  * the report is meaningless without saying what it examined — a caller
  * looking at a report from the wrong store would draw confident wrong
  * conclusions. It is the same path the command line prints on its first line.
+ *
+ * **`runningOn` is the sibling of that on the other axis**: the store answers
+ * *what was examined*, the hostname answers *where*. It rides on this route
+ * because *where did this land* is the first question the remote-spawn
+ * topology raises (§13t), and this is the route a remote chat calls.
  */
 function doctorReport(
   environment: Environment,
@@ -604,6 +609,7 @@ function doctorReport(
 
   return {
     store: report.storeLocation,
+    runningOn: report.runningOn,
     exitCode: report.exitCode,
     // Counted rather than summarised: a caller branches on whether anything
     // failed without having to re-derive it, and still reads which.

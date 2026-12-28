@@ -758,11 +758,13 @@ export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
       outcome: 'accepted',
       // Checked against what §3.17 promises a caller, rather than merely that
       // something came back: the checks themselves, the store the report was
-      // read from, and the count a caller branches on. `valueFields` exists
-      // because §3.11's promised fields were absent from the shipped response
-      // for the whole life of capture with nothing comparing a response to
-      // its own specification.
-      valueFields: ['checks', 'store', 'failures', 'exitCode'],
+      // read from, the count a caller branches on, and the machine it ran on
+      // — §13t's answer to *where did this land*, the first question the
+      // remote-spawn topology raises. `valueFields` exists because §3.11's
+      // promised fields were absent from the shipped response for the whole
+      // life of capture with nothing comparing a response to its own
+      // specification.
+      valueFields: ['checks', 'store', 'failures', 'exitCode', 'runningOn'],
     },
   },
   {
