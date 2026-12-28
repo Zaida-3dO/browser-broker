@@ -3222,6 +3222,82 @@ not exist in that browser is a fact the browser reports, not one configuration c
 same-directory requirement of point 3 is documentation, not enforcement: nothing at startup can see
 which directory an extension was loaded from.
 
+## 13t. Running the broker on the person's device — remote spawn over stdio, one store per device, and what does not cross (2026-12-28)
+
+**The question:** a person is physically at one machine while a chat runs on another; when they run
+the broker, it should be able to run on either and default to the one they are at. The design below
+decides *where the broker may run* when the two machines differ and what crosses between them when
+it does — and, stated first so it is not discovered later, what this entry does **not** deliver.
+
+**The design: remote spawn over an ssh transport the two machines already have.** The broker process
+runs on the person's device; its standard input and output cross an ssh session. The remote device
+needs node and this build installed, and the environment passed to it explicitly. Nothing new
+listens anywhere: the service is still spawned per session and dies with it (§13e), the no-socket
+ruling stands (§13f), and the browsers stay beside the service (§8). §8's one machine is not split —
+service, browsers and store all sit on the person's device, exactly as if the caller were sitting at
+it; what moves is the caller's terminal, not the service's neighbourhood. Nor is this the driver
+interface's remote implementation (§8's preserved option): no browser is driven across machines —
+the whole service moves, and the driver stays machine-local.
+
+Two consequences of the transport, stated because they are easy to miss. An ssh session forwards
+neither the caller's environment nor the caller's working directory, so the remote environment is
+passed explicitly — and **every path in it is absolute**: the one place the service reads the
+working directory is `path.resolve` on a *relative* configuration value, so the same relative value
+means a different place depending on where the process was started. Both halves are proved rather
+than asserted. A spawned case starts the real shim from a foreign working directory on a minimal
+explicit environment and shows it serves, exits, and writes its store only where the environment
+said (`tests/tool/spawned.test.ts`). A configuration case pins a relative value resolving against
+the working directory — two directories, one variable, two answers
+(`tests/config/environment.test.ts`). And when the ssh session drops, the broker's standard input
+closes, the session ends, and leases reconcile the way §13e intends — a drop is a caller going
+away, which the design already answers.
+
+**The store treatment, complete.** One store per device. There is no shared or synchronised store:
+a write-ahead-logged SQLite file over a network share is a concurrency contract this design does
+not buy, and §8's lease state was never an archive. A device that stops running the broker keeps
+its store as orphaned history — stranded tabs, the recorded tab budget and the lease rows stay
+there until that device runs the broker again; nothing merges, and no other device's hand cleans up
+after it. A chat that also has a store on its own device keeps it: two stores, two arbitrations,
+no coordination between them. That is §8's partition — lease state lives and dies with the host —
+stated rather than hidden.
+
+**What crosses the wire, and what does not.** Read, capture and download answers return a path to
+the artefact — relative to the broker's artefact root, never bytes and never absolute (SCHEMA
+§1.7a: no absolute path is ever stored anywhere). With the broker on the person's device and the
+chat elsewhere, those paths name files the chat cannot open. So the answers split, and the split is
+the point:
+
+- `browser_read`'s `inline` mode is the only cross-device route: the artefact text comes back in
+  the answer itself. The path that still comes back alongside it is machine-local.
+- `browser_capture` and `browser_download` have no inline mode — they return the path and nothing
+  else — so their results stay machine-local, and a chat that cannot open the file gets a path it
+  cannot use.
+
+Plainly: with the broker away from the chat, *content* crosses only when a read asks for it inline;
+everything else the surface writes stays on the machine that wrote it. The doctor report says which
+machine it ran on — the host's hostname and nothing more — because "where did this land" is the
+first question this topology raises, and the hostname is a hint for a caller that meant to reach one
+machine and can see which one answered. It is not an identity: it may differ from any name a person
+has given a device, and it carries no path and no username.
+
+**Rejected: a relay reachable across machines.** It is the socket §13f deleted, with a new listening
+surface and a new attack surface, and on top of that a partitioned-lease problem: a relay standing
+between two arbitrations is a third thing that has to survive, be trusted, and be reconciled with
+both. An existing device port-forward — opening another machine's loopback port on this one over a
+connection the two already have — does not change the answer, for three reasons. The broker's relay
+port is **ephemeral per lease**, not a fixed port on offer, so there is no port to forward. A
+forward's lifecycle hangs off a user-facing switch, so it would be plumbing a person has to operate
+for a session that should be invisible. And ssh carries the session's stdio with no plumbing at
+all — nothing to open, nothing to keep open, nothing to authenticate beyond the ssh access the
+design already assumes.
+
+**What this design does not deliver, plainly.** No change in this repository alters where any chat's
+broker runs. The defaulting — *which* machine the caller spawns on — is the caller's decision, made
+by the application that spawns the broker, and it is not built here. What ships is the design and
+the proof that its runtime assumptions hold: the service starts and serves from whatever working
+directory and environment it is handed. A reader must not read this entry as "the default works";
+the default is caller-side, and this repository only describes it.
+
 ## 14. Still open
 
 Closed items keep their place here as struck-through pointers rather than being deleted, because
