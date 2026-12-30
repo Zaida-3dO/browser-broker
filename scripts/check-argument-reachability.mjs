@@ -1302,6 +1302,16 @@ export const DECLARED_FAMILIES = [
     markers: ["BROWSER_PATH_PREFIX = 'BROKER_BROWSER_'", "BROWSER_PATH_SUFFIX = '_PATH'"],
     field: 'browserPaths',
   },
+  ...[
+    ['_TOKEN', 'attachedTokens'],
+    ['_LABEL', 'browserLabels'],
+    ['_USE', 'browserUses'],
+    ['_ALIASES', 'browserAliases'],
+  ].map(([suffix, field]) => ({
+    what: `BROKER_BROWSER_<NAME>${suffix}`,
+    markers: [`'${suffix}')`],
+    field,
+  })),
 ];
 
 /**
@@ -1317,7 +1327,7 @@ export const DECLARED_FAMILIES = [
  */
 export function assembledFieldFor(family, source) {
   const declared = new RegExp(
-    `const\\s+([A-Za-z0-9_]+)\\s*=\\s*new Map<string, string>\\(\\)`,
+    `const\\s+(${family.field})\\s*=\\s*new Map<string, string>\\(\\)`,
   ).exec(source);
   if (declared === null) return undefined;
   // Only trusted when the record carries it too: a local that never reaches

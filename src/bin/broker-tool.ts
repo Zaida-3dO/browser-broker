@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readVersion, serviceUnavailable } from '../cli/index.ts';
+import { browserChoiceGuidance } from '../config/browser-names.ts';
 import { BrokerError } from '../errors.ts';
 import { createRuntime } from '../service/runtime.ts';
 import { linesFrom, serveSession } from '../tool/session.ts';
@@ -64,6 +65,7 @@ try {
 try {
   await serveSession(linesFrom(process.stdin), {
     service: runtime?.service ?? serviceUnavailable(startupRefusal),
+    ...(runtime === undefined ? {} : { browserGuide: browserChoiceGuidance(runtime.environment) }),
     streams: {
       write: (line) => process.stdout.write(`${line}\n`),
       log: (line) => process.stderr.write(`${line}\n`),

@@ -27,7 +27,7 @@ const bridge = await connect({
   // Chrome shows for the attach extension; the value below is a
   // placeholder of that shape, not anybody's installation.
   extensionId: 'abcdefghijklmnopabcdefghijklmnop',
-  // From BROKER_ATTACHED_TOKEN. Optional; skips the connect page once trusted.
+  // The browser's own token, or the shared one (attached-token.ts). Optional; skips the connect page once trusted.
   // Never logged, never echoed in an error.
   token: process.env.BROKER_ATTACHED_TOKEN,
   // Never foreground his tabs (default true).

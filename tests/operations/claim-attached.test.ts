@@ -805,3 +805,62 @@ test('the probe runs ahead of the cap refusal too: the second claim is refused o
     },
   );
 });
+
+// ── A configured default ─────────────────────────────────────────────────
+
+const DEFAULTED = {
+  attachedBrowsers: ['desktop'],
+  attachedExtensionId: 'abcdefghijklmnopabcdefghijklmnop',
+  defaultBrowser: 'desktop',
+  attachedTabs: 4,
+  browserLabels: new Map([['desktop', 'The Desk']]),
+  browserAliases: new Map([['old-name', 'desktop']]),
+};
+
+test('with a default configured, an unnamed claim, its label and its alias all reach it', async () => {
+  await withBroker(async ({ broker }) => {
+    for (const [at, browser] of [undefined, 'the desk', 'old-name', 'attached'].entries()) {
+      const result = await broker.claim({
+        sessionId: `session-${String(at)}`,
+        ...(browser === undefined ? {} : { browser }),
+        purpose: 'reaching the default by each of its words',
+      });
+      assert.equal(result.browserId, 'desktop', String(browser));
+      assert.equal(result.browserName, 'The Desk');
+      assert.equal(result.browserNote, undefined);
+    }
+  }, DEFAULTED);
+});
+
+test('a default that cannot be reached is swapped for the signed-in browser and says so; a named one still refuses', async () => {
+  const unreachable = (): Promise<BrowserSession> =>
+    Promise.reject(new AttachedError('attached.not_connected', 'no extension'));
+  await withBroker(
+    async ({ broker, readCommitted }) => {
+      const result = await broker.claim({ sessionId: 'session-a', purpose: 'nothing named' });
+      assert.equal(result.browserId, 'regular');
+      assert.match(result.browserNote ?? '', /"The Desk" \(desktop\), could not be reached/u);
+
+      const seeded = await broker.claim({
+        sessionId: 'session-b',
+        purpose: 'a seed never goes into a person own browser',
+        storageSeed: SEED,
+      });
+      assert.equal(seeded.browserId, 'regular');
+      assert.match(seeded.browserNote ?? '', /takes no storage seed/u);
+
+      const message = await messageOf(() =>
+        broker.claim({ sessionId: 'session-c', browser: 'desktop', purpose: 'named exactly' }),
+      );
+      assert.match(message, /"The Desk" \(desktop\) is not connected/u);
+      assert.deepEqual(
+        rows<{ browser_id: string }>(
+          readCommitted,
+          "SELECT browser_id FROM claims WHERE browser_id = 'desktop'",
+        ),
+        [],
+      );
+    },
+    { ...DEFAULTED, session: unreachable },
+  );
+});

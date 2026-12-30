@@ -46,6 +46,7 @@ import type {
 import { readPoolStatus, type PoolStatusResult } from './operations/pool-status.ts';
 import type { BrowserLiveness, StatusInput, StatusResult } from './operations/status.ts';
 import type { BrowserId } from '../browser/driver.ts';
+import { displayName, type BrowserNaming } from '../config/browser-names.ts';
 
 /**
  * The service surface, which is what every adapter calls and the only thing
@@ -240,6 +241,7 @@ function refuseAttachedClaim(
   browser: string,
   error: unknown,
 ): never {
+  const named = displayName(browser, options.environment);
   if (error instanceof StartupRefusal) throw error;
 
   const rule =
@@ -266,10 +268,26 @@ function refuseAttachedClaim(
   throw new CallRefusal(
     code,
     rule === 'attached.no_binary'
-      ? `The attached browser "${browser}" cannot be reached: nothing is configured to open its connect page with, so its extension would never learn the relay's address. Set BROKER_BROWSER_<NAME>_PATH for it, or empty BROKER_ATTACHED_BROWSERS to leave the capability off — retrying changes nothing either way.`
-      : `The attached browser "${browser}" is not connected: its extension did not reach the relay, so it cannot be shown the connect page or asked to attach. No lease was taken and no place was queued — waiting would hold capacity against a browser that has promised none. Try again once the extension is connected.`,
+      ? `The attached browser ${named} cannot be reached: nothing is configured to open its connect page with, so its extension would never learn the relay's address. Set BROKER_BROWSER_<NAME>_PATH for it, or empty BROKER_ATTACHED_BROWSERS to leave the capability off — retrying changes nothing either way.`
+      : `The attached browser ${named} is not connected: its extension did not reach the relay, so it cannot be shown the connect page or asked to attach. No lease was taken and no place was queued — waiting would hold capacity against a browser that has promised none. Try again once the extension is connected.`,
     { detail: { browser }, cause: error },
   );
+}
+
+/** The naming half of an environment, leaving unset members off. */
+function namingOf(environment: Environment): BrowserNaming {
+  return {
+    ...(environment.browserLabels === undefined
+      ? {}
+      : { browserLabels: environment.browserLabels }),
+    ...(environment.browserUses === undefined ? {} : { browserUses: environment.browserUses }),
+    ...(environment.browserAliases === undefined
+      ? {}
+      : { browserAliases: environment.browserAliases }),
+    ...(environment.defaultBrowser === undefined
+      ? {}
+      : { defaultBrowser: environment.defaultBrowser }),
+  };
 }
 
 /**
@@ -294,6 +312,8 @@ export function createBroker(options: BrokerOptions): Broker {
     // the claim rules below read (§13n).
     attachedBrowsers: options.environment.attachedBrowsers,
     attachedTabs: options.environment.attachedTabs,
+    // What the browsers are called, and which one a claim that names none gets.
+    ...namingOf(options.environment),
   };
 
   // The same one-per-process snapshot the arbitration settings are, taken
@@ -440,9 +460,53 @@ export function createBroker(options: BrokerOptions): Broker {
     }
   };
 
-  return {
-    claim: async (input) => {
+  /**
+   * A claim that names no browser, when the configured default is a person's.
+   *
+   * A person's browser may be shut, or its extension not there, and a caller
+   * that asked for nothing in particular is better served by the service's own
+   * signed-in browser — **said on the result**, so it does not take that
+   * browser's sign-ins for the person's. A claim carrying a storage seed goes
+   * there too, because a seed is never written into a person's browser.
+   * A browser asked for by name is never swapped for another.
+   */
+  const routeDefault = async (
+    input: ClaimInput,
+  ): Promise<{ input: ClaimInput; browserNote?: string }> => {
+    const target = settings.defaultBrowser;
+    const spare = settings.regularBrowsers[0];
+    if (
+      input.browser !== undefined ||
+      target === undefined ||
+      spare === undefined ||
+      !(settings.attachedBrowsers ?? []).includes(target)
+    ) {
       await ensureAttachedConnection(input);
+      return { input };
+    }
+
+    const seeded = input.storageSeed !== undefined;
+    if (!seeded) {
+      try {
+        await options.session?.(target);
+        return { input };
+      } catch (error) {
+        if (error instanceof StartupRefusal) throw error;
+      }
+    }
+    return {
+      input: { ...input, browser: spare },
+      browserNote:
+        `The default browser, ${displayName(target, settings)}, ` +
+        (seeded ? 'takes no storage seed' : 'could not be reached') +
+        `, so this lease is on ${displayName(spare, settings)}. That browser holds none of the ` +
+        "default's sign-ins. Release it if the work needs them.",
+    };
+  };
+
+  return {
+    claim: async (asked) => {
+      const { input, browserNote } = await routeDefault(asked);
       const result = await run<ClaimInput & { settings: ArbitrationSettings }, ClaimResult>(
         'claim',
         { ...input, settings },
@@ -457,7 +521,12 @@ export function createBroker(options: BrokerOptions): Broker {
       if (result.outcome === 'granted') {
         pendingSeeds.put(result.claimId, result.storageSeed);
       }
-      return result;
+      const browserName = settings.browserLabels?.get(result.browserId);
+      return {
+        ...result,
+        ...(browserName === undefined ? {} : { browserName }),
+        ...(browserNote === undefined ? {} : { browserNote }),
+      };
     },
     /**
      * **After the call returns, so the probe is outside the transaction.**
@@ -484,7 +553,7 @@ export function createBroker(options: BrokerOptions): Broker {
      * the read itself is synchronous, like every other `better-sqlite3` read
      * in this service.
      */
-    poolStatus: () => Promise.resolve(readPoolStatus(options.store.db)),
+    poolStatus: () => Promise.resolve(readPoolStatus(options.store.db, settings)),
     status: async (input) => {
       const result = await run<StatusInput, StatusResult>('status', input);
       if (result.state !== 'active' || options.checkBrowser === undefined) {

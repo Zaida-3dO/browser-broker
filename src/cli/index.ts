@@ -620,6 +620,8 @@ async function waitForGrant(
           claimId: value['claimId'] ?? first['claimId'],
           key,
           browserId: value['browserId'] ?? first['browserId'],
+          ...(first['browserName'] === undefined ? {} : { browserName: first['browserName'] }),
+          ...(first['browserNote'] === undefined ? {} : { browserNote: first['browserNote'] }),
           ...(typeof value['tabId'] === 'string' ? { tabId: value['tabId'] } : {}),
           ...(typeof value['expiresAt'] === 'string' ? { expiresAt: value['expiresAt'] } : {}),
           ...(typeof value['ttlSeconds'] === 'number' ? { leaseSeconds: value['ttlSeconds'] } : {}),

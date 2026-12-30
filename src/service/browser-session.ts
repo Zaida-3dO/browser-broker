@@ -12,6 +12,7 @@ import type { BrowserDriver, BrowserId, BrowserSession } from '../browser/driver
 import { browserIsRunning, kindOfConfigured, modeFor, RealBrowserDriver } from '../browser/real.ts';
 import type { ArtifactStore } from '../artifacts/store.ts';
 import { actSiteSourceOf } from '../config/act-sites.ts';
+import { attachedTokenFor } from '../config/attached-token.ts';
 import type { Environment } from '../config/environment.ts';
 import { StartupRefusal } from '../errors.ts';
 import type { StoreHandle } from '../store/open.ts';
@@ -572,7 +573,7 @@ async function acquireAttached(
       `The attached browser "${browser}" cannot be reached: no extension id is configured to route an attach to, so the relay would accept no connection at all. Set BROKER_ATTACHED_EXTENSION_ID, or empty BROKER_ATTACHED_BROWSERS to leave the capability off.`,
     );
   }
-  const token = options.environment.attachedToken;
+  const token = attachedTokenFor(options.environment, browser);
   // The binary `BROKER_BROWSER_<NAME>_PATH` names for this attached browser.
   // The doctor has always checked it exists; this is where it is *used*: the
   // open path runs it on the connect URL, which is the only way the
@@ -590,7 +591,7 @@ async function acquireAttached(
   const open = options.attachedOpener ?? openAttachedSession;
   return open({
     browser,
-    clientName: browser,
+    clientName: options.environment.browserLabels?.get(browser) ?? browser,
     extensionId,
     ...(token === undefined ? {} : { token }),
     ...(browserPath === undefined ? {} : { browserPath }),

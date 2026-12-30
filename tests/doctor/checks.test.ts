@@ -812,7 +812,7 @@ describe('the attached browser’s configuration', () => {
   });
 
   it('reports a set connect token as set, and never its value', () => {
-    const check = checkAttachedToken(ON, 'a-token-value');
+    const check = checkAttachedToken(ON, () => 'a-token-value');
     assert.equal(check.status, 'ok');
     assert.ok(
       !check.detail.includes('a-token-value'),
@@ -831,7 +831,7 @@ describe('the attached browser’s configuration', () => {
       // this row must never say the relay checks the token at the door:
       // it does not. Both states must name the real door and disclaim
       // the token at it.
-      const check = checkAttachedToken(ON, state.token);
+      const check = checkAttachedToken(ON, () => state.token);
       assert.match(check.detail, /Host/u, 'the row must name the admission that is real');
       assert.match(check.detail, /Origin/u);
       assert.match(check.detail, /never checks the token|token is never checked/u);
@@ -840,7 +840,7 @@ describe('the attached browser’s configuration', () => {
   }
 
   it('reports an unset token as a choice, not a fault', () => {
-    const check = checkAttachedToken(ON, undefined);
+    const check = checkAttachedToken(ON, () => undefined);
     assert.equal(check.status, 'ok');
     assert.match(check.detail, /configuration choice/u);
     assert.match(check.detail, /approval page/u, 'what unset changes, in the row itself');
@@ -848,7 +848,7 @@ describe('the attached browser’s configuration', () => {
   });
 
   it('reports the token row as answering off when the capability is off', () => {
-    const check = checkAttachedToken(OFF, undefined);
+    const check = checkAttachedToken(OFF, () => undefined);
     assert.equal(check.status, 'ok');
     assert.match(check.detail, /capability is off/u);
   });

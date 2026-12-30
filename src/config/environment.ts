@@ -1,3 +1,4 @@
+import type { BrowserNaming } from './browser-names.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -554,6 +555,16 @@ const DECLARATIONS = [
   },
   {
     /**
+     * The browser a claim that names none is given. Unset is the first
+     * signed-in browser. It may be an attached one: that is an operator saying
+     * so, which is the only way work lands on a person's browser by omission.
+     */
+    key: 'BROKER_DEFAULT_BROWSER',
+    kind: 'token',
+    unit: 'the name of one configured browser',
+  },
+  {
+    /**
      * The sites an attached browser may be **acted on** (§3.5 of the attach
      * safety plan): exact hosts or `*.`-prefixed wildcard domains.
      *
@@ -725,7 +736,92 @@ export function browserProfileVariable(browser: string): string {
   return `${BROWSER_PROFILE_PREFIX}${browser.toUpperCase().replaceAll('-', '_')}${BROWSER_PROFILE_SUFFIX}`;
 }
 
-export interface Environment {
+/**
+ * Four more per-browser families, declared as shapes like the two above.
+ *
+ * `_TOKEN` is an attached browser's own connect token: the extension makes one
+ * per profile, so one value cannot serve two. `_LABEL`, `_USE` and `_ALIASES`
+ * say what a browser is called (`browser-names.ts`). **An empty value counts
+ * as unset for all four**, so a settings file can hold the line before the
+ * value exists.
+ */
+export function browserVariable(browser: string, suffix: BrowserSettingSuffix): string {
+  return `${BROWSER_PATH_PREFIX}${browser.toUpperCase().replaceAll('-', '_')}${suffix}`;
+}
+
+export type BrowserSettingSuffix = '_TOKEN' | '_LABEL' | '_USE' | '_ALIASES';
+
+const LABEL_MAXIMUM = 60;
+const USE_MAXIMUM = 200;
+
+/** One line of operator text, or undefined when the line is empty. */
+function readLine(key: string, raw: string | undefined, maximum: number): string | undefined {
+  const value = raw?.trim();
+  if (value === undefined || value === '') return undefined;
+  if (value.length > maximum || /\p{Cc}/u.test(value)) {
+    throw new StartupRefusal(
+      'config.value_readable',
+      `${key} is not a readable value: expected one line of at most ${String(maximum)} characters.`,
+    );
+  }
+  return value;
+}
+
+/** Read the label, use and alias families, refusing a name that answers to two. */
+function readNaming(
+  env: Readonly<Record<string, string | undefined>>,
+  browsers: readonly string[],
+): {
+  browserLabels: ReadonlyMap<string, string>;
+  browserUses: ReadonlyMap<string, string>;
+  browserAliases: ReadonlyMap<string, string>;
+} {
+  const browserLabels = new Map<string, string>();
+  const browserUses = new Map<string, string>();
+  const browserAliases = new Map<string, string>();
+  // Everything a caller could write that already means something.
+  const taken = new Set<string>([...browsers, 'regular', 'private', 'attached']);
+  const claim = (key: string, word: string): void => {
+    if (taken.has(word)) {
+      throw new StartupRefusal(
+        'config.value_readable',
+        `${key} gives ${JSON.stringify(word)}, which already names a browser or a kind of browser. One word has one meaning: choose another.`,
+      );
+    }
+    taken.add(word);
+  };
+
+  for (const browser of browsers) {
+    const labelKey = browserVariable(browser, '_LABEL');
+    const label = readLine(labelKey, env[labelKey], LABEL_MAXIMUM);
+    if (label !== undefined) {
+      if (label.toLowerCase() !== browser) claim(labelKey, label.toLowerCase());
+      browserLabels.set(browser, label);
+    }
+
+    const useKey = browserVariable(browser, '_USE');
+    const use = readLine(useKey, env[useKey], USE_MAXIMUM);
+    if (use !== undefined) browserUses.set(browser, use);
+
+    const aliasKey = browserVariable(browser, '_ALIASES');
+    for (const alias of (env[aliasKey] ?? '').split(',').map((word) => word.trim())) {
+      if (alias === '') continue;
+      if (!BROWSER_NAME.test(alias) || alias.length > BROWSER_NAME_MAXIMUM) {
+        throw new StartupRefusal(
+          'config.value_readable',
+          `${aliasKey} holds ${JSON.stringify(alias)}, which is not a browser name: lower-case letters, digits and hyphens.`,
+        );
+      }
+      claim(aliasKey, alias);
+      browserAliases.set(alias, browser);
+    }
+  }
+  return { browserLabels, browserUses, browserAliases };
+}
+
+export interface Environment extends BrowserNaming {
+  /** Each attached browser's own connect token. **Carried, never echoed.** */
+  readonly attachedTokens?: ReadonlyMap<string, string>;
   readonly databasePath: string;
   /**
    * `BROKER_DB` as it was configured, before this platform's path rules were
@@ -1819,7 +1915,43 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     seenAttachedFacts.set(facts, browser);
   }
 
+  const attachedTokens = new Map<string, string>();
+  for (const browser of [...regularBrowsers, ...privateBrowsers, ...attachedBrowsers]) {
+    const key = browserVariable(browser, '_TOKEN');
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === '') continue;
+    // Neither sentence quotes the value.
+    if (!attachedBrowsers.includes(browser)) {
+      throw new StartupRefusal(
+        'config.value_readable',
+        `${key} is set, but ${JSON.stringify(browser)} is a launched browser: a connect token belongs to an attached one. Unset ${key}.`,
+      );
+    }
+    if (raw.includes('\0')) {
+      throw new StartupRefusal(
+        'config.value_readable',
+        `${key} is set but is not a readable value: it contains a null byte.`,
+      );
+    }
+    attachedTokens.set(browser, raw);
+  }
+
+  const everyBrowser = [...regularBrowsers, ...privateBrowsers, ...attachedBrowsers];
+  const { browserLabels, browserUses, browserAliases } = readNaming(env, everyBrowser);
+  const defaultBrowser = getOptionalToken('BROKER_DEFAULT_BROWSER')?.trim();
+  if (defaultBrowser !== undefined && !everyBrowser.includes(defaultBrowser)) {
+    throw new StartupRefusal(
+      'config.value_readable',
+      `BROKER_DEFAULT_BROWSER is ${JSON.stringify(defaultBrowser)}, which is not a configured browser. This service has ${everyBrowser.join(', ')}.`,
+    );
+  }
+
   return {
+    browserLabels,
+    browserUses,
+    browserAliases,
+    ...(defaultBrowser === undefined ? {} : { defaultBrowser }),
+    attachedTokens,
     databasePath: get('BROKER_DB'),
     configuredDatabasePath: env['BROKER_DB'],
     artifactsRoot: get('BROKER_ARTIFACTS_ROOT'),

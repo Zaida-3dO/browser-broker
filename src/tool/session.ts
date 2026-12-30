@@ -49,6 +49,8 @@ export interface SessionStreams {
 }
 
 export interface SessionOptions {
+  /** How to choose a browser on this installation, for the tool list. */
+  readonly browserGuide?: string;
   readonly service: BrokerService;
   readonly streams: SessionStreams;
 }
@@ -115,7 +117,7 @@ export function initializeResult(
 }
 
 /** What `tools/list` returns: the tools, with their descriptions and schemas. */
-export function listTools(): Readonly<Record<string, unknown>> {
+export function listTools(browserGuide?: string): Readonly<Record<string, unknown>> {
   return {
     tools: TOOL_DEFINITIONS.map((tool) => ({
       name: tool.name,
@@ -125,7 +127,13 @@ export function listTools(): Readonly<Record<string, unknown>> {
         properties: Object.fromEntries(
           tool.arguments.map((argument) => [
             argument.name,
-            { type: argument.type, description: argument.description },
+            {
+              type: argument.type,
+              description:
+                argument.name === 'browser' && browserGuide !== undefined
+                  ? browserGuide
+                  : argument.description,
+            },
           ]),
         ),
         required: tool.arguments
@@ -478,7 +486,7 @@ export async function handleRequest(
   }
 
   if (request.method === METHODS.listTools) {
-    return { id: request.id, result: listTools() };
+    return { id: request.id, result: listTools(options.browserGuide) };
   }
 
   if (request.method !== METHODS.callTool) {

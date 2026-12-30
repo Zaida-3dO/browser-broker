@@ -1,7 +1,12 @@
 import type { Database } from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 
-import { BROWSER_CHOICE_GUIDANCE, type BrowserId } from '../../browser/driver.ts';
+import type { BrowserId } from '../../browser/driver.ts';
+import {
+  browserChoiceGuidance,
+  canonicalName,
+  type BrowserNaming,
+} from '../../config/browser-names.ts';
 import { admits, countActiveClaims, countLiveOrQueuedClaimsForBrowser } from '../capacity.ts';
 import { append, type EventAdapter } from '../events.ts';
 import { hashKey, mintKey } from '../keys.ts';
@@ -214,6 +219,10 @@ export interface ClaimGranted {
    * to be spelled out.
    */
   readonly strandedBacklog?: StrandedBacklogNote;
+  /** What the operator calls this browser, when it has a label. */
+  readonly browserName?: string;
+  /** Present when the lease is not on the default browser and why. */
+  readonly browserNote?: string;
 }
 
 /**
@@ -253,6 +262,8 @@ export interface ClaimQueued {
   readonly checkBack: string;
   readonly checkBackSeconds: number;
   readonly nudge?: OwnObstacleNudge;
+  readonly browserName?: string;
+  readonly browserNote?: string;
 }
 
 export type ClaimResult = ClaimGranted | ClaimQueued;
@@ -282,7 +293,7 @@ export function checkBackSeconds(lifetimeSeconds: number): number {
  * snapshot than the rest of the call — every rule inside one operation sees
  * one configuration.
  */
-export interface ArbitrationSettings {
+export interface ArbitrationSettings extends BrowserNaming {
   readonly tabBudget: number;
   readonly leaseSeconds: number;
   readonly queueSeconds: number;
@@ -341,9 +352,9 @@ export interface ArbitrationSettings {
  *
  * ── Attached is reachable only by an explicit choice ────────────────────
  *
- * The word `attached` and the configured name are the only routes in
- * (`DECISIONS.md` §13n). The default does not consider it, and nothing else
- * in the resolution can reach it — because the one outcome this kind must
+ * The word `attached`, the configured name (or its label or alias), and an
+ * operator's own `BROKER_DEFAULT_BROWSER` are the only routes in
+ * (`DECISIONS.md` §13n). Nothing else in the resolution can reach it — because the one outcome this kind must
  * never have is work landing on a person's own browser by omission, and the
  * name-collision refusal at startup means it cannot hide behind another
  * kind's name either.
@@ -352,13 +363,14 @@ export function resolveBrowser(
   requested: string | undefined,
   settings: ArbitrationSettings,
 ): string | undefined {
-  // Nothing stated: the first signed-in browser. **Not a guess between two
-  // symmetric wrongs** (`DECISIONS.md` §13i) — defaulting to clean-room when
-  // a sign-in was wanted returns a login redirect, a wrong page that looks
-  // like a right one; defaulting to signed-in when clean-room was wanted
-  // returns a personalised page, which is the page most callers asked for.
+  // Nothing stated: the configured default, else the first signed-in browser.
+  // **Not a guess between two symmetric wrongs** (`DECISIONS.md` §13i) —
+  // defaulting to clean-room when a sign-in was wanted returns a login
+  // redirect, a wrong page that looks like a right one; defaulting to
+  // signed-in when clean-room was wanted returns a personalised page, which is
+  // the page most callers asked for.
   if (requested === undefined) {
-    return settings.regularBrowsers[0];
+    return settings.defaultBrowser ?? settings.regularBrowsers[0];
   }
 
   if (requested === 'regular') {
@@ -368,18 +380,15 @@ export function resolveBrowser(
     return settings.privateBrowsers[0];
   }
   if (requested === 'attached') {
-    // Empty when nothing is attached, and `undefined` out of an empty list
-    // is the honest answer: this installation has no attached browser, and
-    // the refusal that follows says so by listing what it does have.
-    return settings.attachedBrowsers?.[0];
+    // The default when it is an attached one, else the first. `undefined` out
+    // of an empty list is the honest answer: nothing is attached.
+    const attached = settings.attachedBrowsers ?? [];
+    return attached.find((browser) => browser === settings.defaultBrowser) ?? attached[0];
   }
 
-  if (
-    settings.regularBrowsers.includes(requested) ||
-    settings.privateBrowsers.includes(requested) ||
-    settings.attachedBrowsers?.includes(requested) === true
-  ) {
-    return requested;
+  const named = canonicalName(requested, settings);
+  if (configuredBrowsers(settings).includes(named)) {
+    return named;
   }
 
   return undefined;
@@ -488,7 +497,7 @@ export function decideClaim(
     // it only which names exist leaves it to guess which one it wanted.
     throw new CallRefusal(
       'unknown_browser',
-      `There is no browser named ${JSON.stringify(input.browser)}. This service has ${known.join(', ')}. ${BROWSER_CHOICE_GUIDANCE}`,
+      `There is no browser named ${JSON.stringify(input.browser)}. This service has ${known.join(', ')}. ${browserChoiceGuidance(settings)}`,
       { detail: { requested: input.browser, known } },
     );
   }

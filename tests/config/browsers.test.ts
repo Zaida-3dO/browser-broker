@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 
+import { browserChoiceGuidance } from '../../src/config/browser-names.ts';
+import { attachedTokenFor } from '../../src/config/attached-token.ts';
 import { readEnvironment } from '../../src/config/environment.ts';
+import { BROWSER_CHOICE_GUIDANCE } from '../../src/browser/driver.ts';
 import { StartupRefusal } from '../../src/errors.ts';
 import { absolutePath, BACK } from '../helpers/paths.ts';
 
@@ -500,4 +503,77 @@ test('a token carrying a null byte refuses, without echoing the token', () => {
   const refusal = refusalFrom({ BROKER_ATTACHED_TOKEN: 's\u0000cret-value' });
   assert.match(refusal.message, /BROKER_ATTACHED_TOKEN/);
   assert.doesNotMatch(refusal.message, /cret-value/);
+});
+
+// ── Per-browser tokens and names ─────────────────────────────────────────
+
+const TWO = {
+  BROKER_ATTACHED_BROWSERS: 'one,two',
+  BROKER_ATTACHED_EXTENSION_ID: 'abcdefghijklmnopabcdefghijklmnop',
+  BROKER_BROWSER_ONE_PROFILE: 'Default',
+  BROKER_BROWSER_TWO_PROFILE: 'Profile 1',
+};
+
+test('each attached browser is sent its own token, and never another profile the shared one', () => {
+  const cases: readonly [string, Record<string, string>, (string | undefined)[]][] = [
+    ['own beats shared', { BROKER_BROWSER_ONE_TOKEN: 'first' }, ['first', undefined]],
+    [
+      'an empty line is unset',
+      { BROKER_BROWSER_ONE_TOKEN: 'first', BROKER_BROWSER_TWO_TOKEN: '' },
+      ['first', undefined],
+    ],
+    ['one each', { BROKER_BROWSER_ONE_TOKEN: 'a', BROKER_BROWSER_TWO_TOKEN: 'b' }, ['a', 'b']],
+    ['shared alone over two profiles goes to neither', {}, [undefined, undefined]],
+  ];
+  for (const [label, extra, expected] of cases) {
+    const environment = read({ ...TWO, BROKER_ATTACHED_TOKEN: 'shared', ...extra });
+    assert.deepEqual(
+      ['one', 'two'].map((browser) => attachedTokenFor(environment, browser)),
+      expected,
+      label,
+    );
+  }
+  const sole = read({
+    BROKER_ATTACHED_BROWSERS: 'one',
+    BROKER_ATTACHED_EXTENSION_ID: TWO.BROKER_ATTACHED_EXTENSION_ID,
+    BROKER_ATTACHED_TOKEN: 'shared',
+  });
+  assert.equal(attachedTokenFor(sole, 'one'), 'shared');
+
+  const refusal = refusalFrom({ BROKER_BROWSER_REGULAR_TOKEN: 'misplaced-value' });
+  assert.match(refusal.message, /BROKER_BROWSER_REGULAR_TOKEN/);
+  assert.doesNotMatch(refusal.message, /misplaced/);
+});
+
+test('labels, uses, aliases and the default are read, and one word never means two browsers', () => {
+  const environment = read({
+    ...TWO,
+    BROKER_BROWSER_ONE_LABEL: 'First Desk',
+    BROKER_BROWSER_ONE_USE: 'for most work',
+    BROKER_BROWSER_ONE_ALIASES: 'old-name, older',
+    BROKER_BROWSER_TWO_LABEL: '',
+    BROKER_DEFAULT_BROWSER: 'one',
+  });
+  assert.equal(environment.defaultBrowser, 'one');
+  assert.deepEqual([...(environment.browserLabels ?? [])], [['one', 'First Desk']]);
+  assert.equal(environment.browserAliases?.get('older'), 'one');
+
+  const guide = browserChoiceGuidance(environment);
+  assert.match(guide, /^Omit this for the default, "First Desk" \(one\)/u);
+  const order = ['1) one', '2) two', '3) private', '4) regular'].map((word) => guide.indexOf(word));
+  assert.ok(
+    order.every((at, index) => at > (order[index - 1] ?? -1)),
+    guide,
+  );
+  assert.equal(browserChoiceGuidance(read({})), BROWSER_CHOICE_GUIDANCE);
+
+  const refused: Record<string, string>[] = [
+    { BROKER_BROWSER_TWO_ALIASES: 'one' },
+    { BROKER_BROWSER_TWO_ALIASES: 'private' },
+    { BROKER_BROWSER_TWO_LABEL: 'first desk', BROKER_BROWSER_ONE_LABEL: 'First Desk' },
+    { BROKER_DEFAULT_BROWSER: 'nobody' },
+  ];
+  for (const bad of refused) {
+    refusalFrom({ ...TWO, ...bad });
+  }
 });

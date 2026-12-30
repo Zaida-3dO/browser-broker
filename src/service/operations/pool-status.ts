@@ -1,5 +1,6 @@
 import type { Database } from 'better-sqlite3';
 
+import type { BrowserNaming } from '../../config/browser-names.ts';
 import { deriveClaimState, isLive, type StoredClaimState } from '../../operations/derive.ts';
 import { readStoreClock, readTabBudget } from '../../operations/status.ts';
 
@@ -65,6 +66,8 @@ import { readStoreClock, readTabBudget } from '../../operations/status.ts';
 /** One browser, as an unkeyed caller may see it. */
 export interface PoolBrowserView {
   readonly id: string;
+  /** What the operator calls this browser, when it has a label. */
+  readonly name?: string;
   /**
    * Which of the three kinds this is (§1.2): `regular`, `private` or
    * `attached`.
@@ -135,7 +138,7 @@ export interface PoolStatusResult {
  * the point: this is outside arbitration, so it cannot renew, cannot sweep
  * and cannot block anybody.
  */
-export function readPoolStatus(db: Database): PoolStatusResult {
+export function readPoolStatus(db: Database, naming: BrowserNaming = {}): PoolStatusResult {
   // One instant for the whole read, not one per count. Two counts derived
   // against two clocks can disagree about whether a lease is live, and an
   // answer that contradicts itself is worse than one that is slightly old.
@@ -196,6 +199,9 @@ export function readPoolStatus(db: Database): PoolStatusResult {
     at,
     browsers: browserRows.map((row) => ({
       id: row.id,
+      ...(naming.browserLabels?.has(row.id) === true
+        ? { name: naming.browserLabels.get(row.id) ?? row.id }
+        : {}),
       kind: row.kind,
       state: row.state,
       discoveryRecorded: row.endpoint !== null,

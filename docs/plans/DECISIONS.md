@@ -3222,6 +3222,18 @@ not exist in that browser is a fact the browser reports, not one configuration c
 same-directory requirement of point 3 is documentation, not enforcement: nothing at startup can see
 which directory an extension was loaded from.
 
+### 13s, continued: a token per profile, names, and a chosen default
+
+The extension makes its token per profile and answers a wrong one by refusing rather than asking, so
+one shared value cannot serve two attached browsers. Each may hold its own, and the shared one is
+sent only when a single browser is attached: with two, nothing says whose it is.
+
+Which browser to prefer is the operator's knowledge, not this service's, so labels, the line saying
+when each is the right one, and the default are configuration. An operator may make an attached
+browser the default, which is their explicit choice and the only way an unnamed claim reaches one.
+An unreachable default falls back to the first signed-in browser and says so on the result, because
+a silent swap would read as the person's sign-ins having lapsed.
+
 ## 13t. Running the broker on the person's device — remote spawn over stdio, one store per device, and what does not cross (2026-12-28)
 
 **The question:** a person is physically at one machine while a chat runs on another; when they run

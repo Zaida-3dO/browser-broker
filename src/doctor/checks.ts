@@ -1112,7 +1112,7 @@ export function checkAttachedExtensionId(
  */
 export function checkAttachedToken(
   attachedBrowsers: readonly string[],
-  token: string | undefined,
+  tokenFor: (browser: string) => string | undefined,
 ): GroupedCheck {
   const id = 'attached.token';
   const title = 'The attach connect token is in the state the operator chose';
@@ -1126,7 +1126,9 @@ export function checkAttachedToken(
       detail: 'The attached capability is off, so there is no connect to protect with a token.',
     };
   }
-  if (token === undefined) {
+  // Names only: which browsers have one, never what it is.
+  const without = attachedBrowsers.filter((browser) => tokenFor(browser) === undefined);
+  if (without.length === attachedBrowsers.length) {
     return {
       group: 'attached',
       id,
@@ -1142,7 +1144,10 @@ export function checkAttachedToken(
     title,
     status: 'ok',
     detail:
-      'A connect token is set, so a reconnect can finish without a person: the token on the connect URL lets the extension skip its own approval page. The relay never checks the token at the door — Host, the per-lease path and the extension Origin decide admission there — and its value is not reported here.',
+      (without.length === 0
+        ? 'A connect token is set, so a reconnect can finish without a person'
+        : `A connect token is set for some attached browsers and not for ${without.join(', ')}, where a person approves the first connect. Where there is one a reconnect can finish without a person`) +
+      ': the token on the connect URL lets the extension skip its own approval page. The relay never checks the token at the door — Host, the per-lease path and the extension Origin decide admission there — and its value is not reported here.',
   };
 }
 

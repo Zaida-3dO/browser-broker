@@ -74,6 +74,9 @@ export interface TempStoreOptions {
    * map uses the browser's own default profile.
    */
   readonly attachedProfiles?: ReadonlyMap<string, string>;
+  readonly defaultBrowser?: string;
+  readonly browserLabels?: ReadonlyMap<string, string>;
+  readonly browserAliases?: ReadonlyMap<string, string>;
   /**
    * Where `upload` may read from, for the tests that exercise the verb.
    *
@@ -138,6 +141,9 @@ export function makeTempStore(options: TempStoreOptions = {}): TempStore {
   return {
     directory,
     environment: {
+      ...(options.defaultBrowser === undefined ? {} : { defaultBrowser: options.defaultBrowser }),
+      ...(options.browserLabels === undefined ? {} : { browserLabels: options.browserLabels }),
+      ...(options.browserAliases === undefined ? {} : { browserAliases: options.browserAliases }),
       databasePath: path.join(directory, 'broker.db'),
       configuredDatabasePath: path.join(directory, 'broker.db'),
       artifactsRoot: path.join(directory, 'artefacts'),

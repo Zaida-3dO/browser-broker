@@ -4,6 +4,7 @@ import os from 'node:os';
 import type { Database } from 'better-sqlite3';
 
 import { SIGNABLE_BROWSER } from '../service/operations/sign-in.ts';
+import { attachedTokenFor } from '../config/attached-token.ts';
 import type { Environment } from '../config/environment.ts';
 import { readTabBudget } from '../operations/status.ts';
 import { classifySignIn, type ProcessLiveness } from '../service/signin-recovery.ts';
@@ -280,7 +281,11 @@ export function runDoctor(
   checks.push(
     checkAttachedExtensionId(environment.attachedBrowsers, environment.attachedExtensionId),
   );
-  checks.push(checkAttachedToken(environment.attachedBrowsers, environment.attachedToken));
+  checks.push(
+    checkAttachedToken(environment.attachedBrowsers, (browser) =>
+      attachedTokenFor(environment, browser),
+    ),
+  );
   for (const browser of environment.attachedBrowsers) {
     const configuredPath = environment.browserPaths.get(browser);
     checks.push(
