@@ -190,6 +190,7 @@ test('every variable this build declares is the set below, and no other', () => 
     'BROKER_ATTACHED_TABS',
     'BROKER_ATTACHED_TOKEN',
     'BROKER_DB',
+    'BROKER_DEFAULT_BROWSER',
     // §3.18: the one variable with a hard ceiling above its default — a
     // fetched body is held by the process that arbitrates every lease.
     'BROKER_DOWNLOAD_MAX_BYTES',
