@@ -58,7 +58,9 @@ hanging the report.
 ## Install
 
 **Installation is the whole of deployment.** There is no image to pull, no daemon to register and no
-service to keep running: the process is started by whatever calls it and exits with it. So getting it
+service to keep running: the process is started by whatever calls it and exits with it. (The one
+opt-in exception, `BROKER_SHARED_PROCESS=on`, starts a shared process when first needed and ends it
+when nothing is left, so that the tabs of every caller share one group.) So getting it
 working is an install and one more fetch below — there is no step after that.
 
 You need **Node 22.18 or newer**. Either path below also needs a browser binary, which is a separate

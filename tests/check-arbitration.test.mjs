@@ -184,7 +184,7 @@ test('scan B fires when the arbitration module stops opening a transaction', () 
     // rollback, and a seed pinned to the surrounding statement silently stops
     // matching the moment that wrapping changes — which is a mutation that
     // misses, and an assertion that passes vacuously.
-    source.replace('options.store.immediate(async ({ db }) => {', '(async ({ db }) => {'),
+    source.replace('options.store.immediate(({ db }) => {', '(({ db }) => {'),
   );
   assert.ok(
     scansThatFired(rules(sources, ['some_operation'])).includes(

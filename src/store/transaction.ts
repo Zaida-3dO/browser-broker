@@ -81,6 +81,10 @@ export const BEGIN_STATEMENT = 'BEGIN IMMEDIATE';
  * Run `fn` inside an immediate transaction: commit on success, roll back and
  * rethrow on a throw.
  *
+ * A synchronous `fn` commits in the turn it began. One process may serve
+ * several callers over this one connection, and yielding between the two would
+ * let another caller's statements, or its `BEGIN`, into this transaction.
+ *
  * After-commit actions run once the transaction has ended, and a failure in
  * one does not undo the commit — the work is done and the store says so. They
  * are best effort by design (§2.4b), not by oversight.
@@ -93,7 +97,8 @@ export async function immediate<T>(
 
   let result: TransactionResult<T>;
   try {
-    result = await fn({ db });
+    const returned = fn({ db });
+    result = returned instanceof Promise ? await returned : returned;
   } catch (error) {
     // Rolling back is the point of this branch: the caller must not be able
     // to leave a partial write behind by throwing.

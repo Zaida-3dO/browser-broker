@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
- * The shared process (`DECISIONS.md` §13t): started by a caller that found
+ * The shared process (`DECISIONS.md` §13u): started by a caller that found
  * nothing listening, and ended by itself once nobody needs it.
  */
 import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 
 import { browserChoiceGuidance } from '../config/browser-names.ts';
 import { readEnvironment } from '../config/environment.ts';
@@ -14,7 +15,7 @@ import { createRuntime } from '../service/runtime.ts';
 
 const TIDY_MS = 30_000;
 
-const runtime = await createRuntime({ adapter: 'tool-stdio' });
+const runtime = await createRuntime({ adapter: 'tool-stdio', holdsEveryConnection: true });
 const { environment } = runtime;
 const address = hostAddress(process.env, environment.databasePath);
 
@@ -27,16 +28,15 @@ const host = createHost({
   sweep: runtime.sweep,
   browserGuide: browserChoiceGuidance(environment),
   log: (line) => process.stderr.write(`${line}\n`),
-  useActSites: (raw) => {
-    if (raw === undefined) return;
+  actSitesOf: (raw) => {
+    if (raw === undefined) return [];
     try {
       // Read through the same reader, so a list that would refuse a spawn
-      // changes nothing here.
-      const next = readEnvironment({ env: { ...process.env, BROKER_ATTACHED_ACT_SITES: raw } });
-      (environment as { attachedActSites: readonly string[] }).attachedActSites =
-        next.attachedActSites;
+      // gives nothing here.
+      return readEnvironment({ env: { ...process.env, BROKER_ATTACHED_ACT_SITES: raw } })
+        .attachedActSites;
     } catch {
-      // The list already in force stays.
+      return [];
     }
   },
 });
@@ -79,7 +79,12 @@ if (process.platform !== 'win32') {
 }
 
 server.listen(address, () => {
+  // Started in whichever folder its first caller was in, which it must not hold.
+  process.chdir(path.dirname(environment.databasePath));
+  let tidying = false;
   const timer = setInterval(() => {
+    if (tidying) return;
+    tidying = true;
     void host
       .tidy()
       .then((finished) => {
@@ -87,6 +92,9 @@ server.listen(address, () => {
         clearInterval(timer);
         stop();
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        tidying = false;
+      });
   }, TIDY_MS);
 });

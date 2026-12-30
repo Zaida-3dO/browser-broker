@@ -43,6 +43,7 @@
 // as foreign, and closing a foreign tab is the one refusal {@link closeTab}
 // answers with `refused` rather than `not_found`: it is a rule doing its job,
 // not a lookup that missed.
+import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -866,19 +867,19 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   readonly #acts = new Map<string, { atMs: number; navGen: number }>();
   /**
-   * Bumped by every {@link navigate} on this session, before the goto, and by
-   * every **main-frame navigation the page reports** — a clicked link, a
+   * Per handle. Bumped by every {@link navigate} of that tab, before the goto,
+   * and by every **main-frame navigation the page reports** — a clicked link, a
    * submitted form, a script's redirect, a same-document history change. The
    * repeat guard asks "did the page move since that act", and the page moves
    * for reasons other than this session's own goto.
    */
-  #navGen = 0;
+  readonly #navGen = new Map<string, number>();
   /**
    * Armed `dialog`-verb answers, per handle, consumed once by the page's
    * own dialog event. An undisposed dialog stays the person's to answer —
    * see {@link #recordFrom}.
    */
-  readonly #dialogs = new Map<string, DialogDisposition>();
+  readonly #dialogs = new Map<string, DialogDisposition & { readonly actSites: ActSiteSource }>();
 
   /** The field guards' element read, and the other injected acting answers. */
   readonly #elementFactsProbe: ((ref: string) => Promise<ActTarget | null>) | undefined;
@@ -1188,7 +1189,7 @@ export class AttachedBrowserSession implements BrowserSession {
     // navigation that was asked and then failed has still moved — erring
     // toward treating the page as moved is the safe direction for a guard
     // whose whole job is stale references.
-    this.#navGen += 1;
+    this.#moved(tab.driverTabId);
     // **The arm does not ride the navigation.** An armed `dialog` answer
     // belongs to the page that armed it: navigation is free, so a listed
     // page can arm an accept and hand its redirect target a standing
@@ -1543,7 +1544,7 @@ export class AttachedBrowserSession implements BrowserSession {
     }
 
     const pageHasSecretField = await this.#pageSecretField(page);
-    const navigationsBefore = this.#navGen;
+    const navigationsBefore = this.#navGenOf(tab.driverTabId);
     const focusedControl =
       request.action === 'press' && request.ref === undefined
         ? await this.#focusedControlFacts(page)
@@ -1760,7 +1761,9 @@ export class AttachedBrowserSession implements BrowserSession {
   #isRepeat(tab: TabHandle, request: ActionRequest, refs: readonly string[]): boolean {
     const prior = this.#acts.get(this.#repeatKey(tab, request, refs));
     if (prior === undefined) return false;
-    return Date.now() - prior.atMs <= REPEAT_WINDOW_MS && this.#navGen > prior.navGen;
+    return (
+      Date.now() - prior.atMs <= REPEAT_WINDOW_MS && this.#navGenOf(tab.driverTabId) > prior.navGen
+    );
   }
 
   /**
@@ -2080,6 +2083,9 @@ export class AttachedBrowserSession implements BrowserSession {
         // comes costs nothing; a dialog with no armed disposition stays the
         // person's to answer.
         this.#dialogs.set(tab.driverTabId, {
+          // Bound here: the dialog's event does not run on the arming caller's
+          // behalf, and the list may differ by caller.
+          actSites: AsyncResource.bind(() => this.#actSites()),
           accept: request.response.accept,
           ...(request.response.promptText === undefined
             ? {}
@@ -2698,6 +2704,14 @@ export class AttachedBrowserSession implements BrowserSession {
 
   // ── Accumulation, artefacts, references ─────────────────────────────────
 
+  #navGenOf(handle: string): number {
+    return this.#navGen.get(handle) ?? 0;
+  }
+
+  #moved(handle: string): void {
+    this.#navGen.set(handle, this.#navGenOf(handle) + 1);
+  }
+
   /** Console and network from the moment the page is first named — as `real.ts` attaches them. */
   #recordFrom(handle: string, page: Page): void {
     if (this.#recordings.has(handle)) return;
@@ -2745,7 +2759,7 @@ export class AttachedBrowserSession implements BrowserSession {
     // bumps the repeat guard's generation.
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame()) return;
-      this.#navGen += 1;
+      this.#moved(handle);
       this.#disturbedAt = Date.now();
       this.#dialogs.delete(handle);
     });
@@ -2773,7 +2787,7 @@ export class AttachedBrowserSession implements BrowserSession {
         verb: 'dialog',
         stage: 'fence',
         pageHasSecretField: false,
-        actSites: this.#actSites(),
+        actSites: disposition.actSites(),
       });
       if (fence.decision !== 'allow' || isConsequentialText(dialog.message())) return;
       const answered = disposition.accept

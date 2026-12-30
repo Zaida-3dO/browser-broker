@@ -23,7 +23,9 @@ capacity is full, callers queue. When a caller dies, its capacity comes back on 
 and exits with it, so installation is the whole of deployment. The browsers are *not* owned by it:
 whichever caller finds none running launches one, everyone after that attaches, and the browser
 outlives every process that ever touched it. What holds the design together is therefore the store —
-a single file — rather than a process's memory.
+a single file — rather than a process's memory. One opt-in setting puts every caller behind one
+process, for a browser that groups tabs by connection (`DECISIONS.md` §13u); the store stays the
+authority there too.
 
 The important part: **the rules live in the service and are enforced, not requested.** A rule that
 each client is merely asked to honour is a rule that drifts — every client honours it slightly
@@ -710,7 +712,9 @@ never swept, so no schedule exists to configure.
 is no daemon to install, no service to configure, nothing to start on boot or restart on crash, no
 port to keep free, and no class of failure that consists of the process being dead while everything
 depending on it assumes otherwise. **Installation is the whole of deployment**, which removes the
-entire category of setup that makes people not bother.
+entire category of setup that makes people not bother. `BROKER_SHARED_PROCESS=on` is the exception a
+person chooses (`DECISIONS.md` §13u): callers still start and end their own process, which carries
+their calls to a shared one.
 
 **What it costs is stated rather than discovered, because most of this document is shaped by it:**
 

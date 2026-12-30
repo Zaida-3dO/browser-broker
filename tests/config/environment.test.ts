@@ -206,7 +206,7 @@ test('every variable this build declares is the set below, and no other', () => 
     // No default either: unset means secret sentinels are refused (§3.8a).
     // Its parsing is tested in `tests/secrets/units.test.ts`.
     'BROKER_SECRET_RESOLVER',
-    // §13t: both about the one process that serves every caller.
+    // §13u: both about the one process that serves every caller.
     'BROKER_SHARED_HOST_START',
     'BROKER_SHARED_PROCESS',
     'BROKER_TAB_BUDGET',

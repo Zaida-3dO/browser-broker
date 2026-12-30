@@ -75,7 +75,7 @@ export interface Runtime {
    * adding them there fails the build"*.
    */
   readonly session: BrowserSessionProvider;
-  /** What a process that outlives its calls needs (`DECISIONS.md` §13t). */
+  /** What a process that outlives its calls needs (`DECISIONS.md` §13u). */
   readonly holds: (browser: string) => boolean;
   readonly detach: (browser: string) => Promise<void>;
   readonly hasClaim: (browser: string) => boolean;
@@ -87,6 +87,11 @@ export interface Runtime {
 export interface RuntimeOptions {
   /** Which door, for the ledger (§1.6). */
   readonly adapter: EventAdapter;
+  /**
+   * This process is the one that holds the connections to attached browsers, so
+   * where it holds none, the tabs a lease had went with its connection.
+   */
+  readonly holdsEveryConnection?: boolean;
   /** The process environment to read configuration from. */
   readonly env?: NodeJS.ProcessEnv;
   /**
@@ -235,6 +240,18 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
   };
 
   const closeTab: CloseOrphanedTab = async (tab) => {
+    // Where callers share a process, a connection opened here to close a tab
+    // would run the person's browser with nobody asking, and could not reach a
+    // tab of an earlier connection anyway: those close when it does.
+    if (
+      environment.sharedProcess === true &&
+      environment.attachedBrowsers.includes(tab.browserId) &&
+      !browsers.live(tab.browserId)
+    ) {
+      const settle = options.holdsEveryConnection === true ? recordTabClosed : recordTabCloseFailed;
+      settle(store.db, tab.tabId, new Date().toISOString());
+      return;
+    }
     const session = await browsers.session(tab.browserId);
     const opened = await resolveDriverTab(store.db, tab.tabId);
     if (opened === undefined) {

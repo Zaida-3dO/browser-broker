@@ -1,5 +1,5 @@
 /**
- * One process serving every caller (`DECISIONS.md` §13t).
+ * One process serving every caller (`DECISIONS.md` §13u).
  *
  * An attached browser shows one tab group per connection to its extension, and
  * two connections cannot share a group. A process per caller is therefore a
@@ -14,6 +14,7 @@
  * tabs and removes its group.
  */
 import type { BrokerService } from '../adapter/service-seam.ts';
+import { runForCaller } from '../config/act-sites.ts';
 import { linesFrom, serveSession } from '../tool/session.ts';
 
 /** How long an attached browser with no lease keeps its connection. */
@@ -32,8 +33,8 @@ export interface HostParts {
   readonly detach: (browser: string) => Promise<void>;
   /** Expire lapsed leases and close their tabs. */
   readonly sweep: () => Promise<void>;
-  /** Take a caller's act-site list, as it arrived in its environment. */
-  readonly useActSites?: (raw: string | undefined) => void;
+  /** Read a caller's act-site list, as it arrived in its environment. */
+  readonly actSitesOf?: (raw: string | undefined) => readonly string[];
   readonly browserGuide?: string;
   readonly log?: (line: string) => void;
   readonly now?: () => number;
@@ -86,15 +87,16 @@ export function createHost(parts: HostParts): Host {
       if (first.done === true) return;
       const hello = readHello(first.value);
       if (hello === undefined) return;
-      parts.useActSites?.(hello.actSites);
-
-      await serveSession(
-        { [Symbol.asyncIterator]: () => lines },
-        {
-          service,
-          streams: { write, log },
-          ...(parts.browserGuide === undefined ? {} : { browserGuide: parts.browserGuide }),
-        },
+      // No list, or nothing to read one with, is an empty one: never another's.
+      await runForCaller(parts.actSitesOf?.(hello.actSites) ?? [], () =>
+        serveSession(
+          { [Symbol.asyncIterator]: () => lines },
+          {
+            service,
+            streams: { write, log },
+            ...(parts.browserGuide === undefined ? {} : { browserGuide: parts.browserGuide }),
+          },
+        ),
       );
     } finally {
       for (const key of held) {

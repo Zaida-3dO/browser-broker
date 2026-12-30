@@ -7,8 +7,10 @@ capture policy on everything that comes back out. The command you type is `broke
 Node · TypeScript · SQLite in a single file, reached with plain SQL rather than through an
 object-relational mapper. **There is no long-lived process:** the service is spawned by its caller,
 serves that session, and exits with it — so installation is the whole of deployment, and every fact
-two callers share lives in the store. **Nothing is served over a socket:** the read-only operations
-view is a self-contained HTML file that a command generates and a person opens from disk, labelled
+two callers share lives in the store. The one exception is opt-in: with `BROKER_SHARED_PROCESS=on`
+one process serves every caller over a local pipe (`docs/plans/DECISIONS.md` §13u), so anything held
+in memory there is shared between callers unless it is kept per caller. **Nothing is served over the
+network:** the read-only operations view is a self-contained HTML file that a command generates and a person opens from disk, labelled
 with the moment it describes (`docs/plans/DECISIONS.md` §13f).
 
 **Every value the service reads is an environment variable with a working default**, so a fresh

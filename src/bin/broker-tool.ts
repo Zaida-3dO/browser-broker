@@ -53,15 +53,19 @@ import { linesFrom, serveSession } from '../tool/session.ts';
 
 const shared = await sharedHost();
 if (shared === undefined) {
-  await serveHere();
+  await serveHere(process.stdin);
 } else {
-  await forwardSession({
+  const unsent = await forwardSession({
     input: process.stdin,
     write: (line) => process.stdout.write(`${line}\n`),
     connect: shared.connect,
     first: shared.first,
     actSites: process.env[ACT_SITES_VARIABLE],
   });
+  if (unsent !== undefined) {
+    process.stderr.write('the shared process is gone; serving from this one\n');
+    await serveHere(unsent);
+  }
 }
 
 /**
@@ -86,7 +90,7 @@ async function sharedHost() {
 }
 
 /** A service of this process's own, for the length of the session. */
-async function serveHere(): Promise<void> {
+async function serveHere(input: AsyncIterable<string | Buffer>): Promise<void> {
   let runtime;
   let startupRefusal: { rule: string; message: string; version: string } | undefined;
   try {
@@ -106,7 +110,7 @@ async function serveHere(): Promise<void> {
   }
 
   try {
-    await serveSession(linesFrom(process.stdin), {
+    await serveSession(linesFrom(input), {
       service: runtime?.service ?? serviceUnavailable(startupRefusal),
       ...(runtime === undefined
         ? {}

@@ -1783,7 +1783,7 @@ test('H3: a dialog whose message names a consequence is left to the owner, armed
   }
 });
 
-test('M2: the repeat guard sees a navigation the page made itself', async () => {
+test('M2: the repeat guard sees a navigation the page made itself, and only that page', async () => {
   const { bridge, ext, session } = await live({
     attachedActSites: ['example.com'],
     focusedControlProbe: () => Promise.resolve(TEXT_BOX_FOCUS),
@@ -1800,8 +1800,22 @@ test('M2: the repeat guard sees a navigation the page made itself', async () => 
       'the first press crossing',
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
+    const acted = ext.lastCreatedTabId;
+    // Another tab moving says nothing about this one.
+    await openedTab({ bridge, ext, session });
+    pageNavigatesItself(ext, ext.lastCreatedTabId, 'https://example.com/elsewhere');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const keysBetween = cdpCalls(ext, 'Input.dispatchKeyEvent').length;
+    void session
+      .act(tab, { action: 'press', value: 'a' }, undefined, CALLER)
+      .catch(() => undefined);
+    await waitFor(
+      () => cdpCalls(ext, 'Input.dispatchKeyEvent').length > keysBetween,
+      'the same press crossing while only another tab has moved',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
     const afterFirst = cdpCalls(ext, 'Input.dispatchKeyEvent').length;
-    pageNavigatesItself(ext, ext.lastCreatedTabId, 'https://example.com/after-the-click');
+    pageNavigatesItself(ext, acted, 'https://example.com/after-the-click');
     await new Promise((resolve) => setTimeout(resolve, 200));
     await assert.rejects(
       session.act(tab, { action: 'press', value: 'a' }, undefined, CALLER),

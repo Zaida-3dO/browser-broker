@@ -1,5 +1,5 @@
 /**
- * A caller's process as a pipe into the shared one (`DECISIONS.md` §13t).
+ * A caller's process as a pipe into the shared one (`DECISIONS.md` §13u).
  *
  * It holds nothing of its own: lines go in, answers come out. If the shared
  * process goes away, what was waiting on it is answered with an error and the
@@ -79,7 +79,14 @@ export interface ForwardOptions {
   readonly actSites: string | undefined;
 }
 
-export async function forwardSession(options: ForwardOptions): Promise<void> {
+/**
+ * Forward until the input ends. When the shared process goes and cannot be
+ * reached again, answers with the input not yet sent, for the caller's own
+ * process to serve.
+ */
+export async function forwardSession(
+  options: ForwardOptions,
+): Promise<AsyncIterable<string> | undefined> {
   const pending = new Set<MessageId>();
   let socket: Duplex | undefined;
   let drained: Promise<void> = Promise.resolve();
@@ -119,16 +126,14 @@ export async function forwardSession(options: ForwardOptions): Promise<void> {
   };
 
   attach(options.first);
-  for await (const raw of linesFrom(options.input)) {
-    const line = raw.trim();
+  const lines = linesFrom(options.input);
+  for (let turn = await lines.next(); turn.done !== true; turn = await lines.next()) {
+    const line = turn.value.trim();
     if (line === '') continue;
     const id = idOf(line);
     if (socket === undefined) {
       const next = await options.connect();
-      if (next === undefined) {
-        if (id !== undefined) fail(id);
-        continue;
-      }
+      if (next === undefined) return rest(line, lines);
       attach(next);
     }
     if (id !== undefined) pending.add(id);
@@ -136,6 +141,12 @@ export async function forwardSession(options: ForwardOptions): Promise<void> {
   }
   socket?.end();
   await drained;
+  return undefined;
+}
+
+async function* rest(line: string, lines: AsyncIterable<string>): AsyncGenerator<string> {
+  yield `${line}\n`;
+  for await (const next of lines) yield `${next}\n`;
 }
 
 /** The identifier of a message that carries one, whichever direction it travels. */

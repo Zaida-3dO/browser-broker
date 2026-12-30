@@ -239,3 +239,46 @@ test('A CLOSE THAT REALLY CLOSED IS STILL RECORDED CLEANLY — the control', asy
     removeDirectory(directory);
   }
 });
+
+test('where callers share a process, no connection is opened just to close a tab', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-close-shared-'));
+  // A file that cannot run: opening a connection is what must not happen.
+  const notABrowser = path.join(directory, 'not-a-browser');
+  fs.writeFileSync(notABrowser, '');
+  const runtime = await createRuntime({
+    adapter: 'cli',
+    holdsEveryConnection: true,
+    env: {
+      BROKER_DB: path.join(directory, 'broker.db'),
+      BROKER_ARTIFACTS_ROOT: path.join(directory, 'artefacts'),
+      BROKER_PROFILE_ROOT: path.join(directory, 'profiles'),
+      BROKER_SHARED_PROCESS: 'on',
+      BROKER_ATTACHED_BROWSERS: 'desk',
+      BROKER_ATTACHED_EXTENSION_ID: 'a'.repeat(32),
+      BROKER_BROWSER_DESK_PATH: notABrowser,
+    },
+  });
+
+  try {
+    // A lapsed lease whose tab was opened over a connection that has ended.
+    runtime.store.db.exec(`
+      INSERT OR IGNORE INTO browsers (id, kind, state) VALUES ('desk', 'attached', 'stopped');
+      INSERT INTO claims (id, key_hash, session_id, browser_id, state, purpose, expires_at, ttl_seconds, activated_at)
+      VALUES ('gone', 'hash-of-gone', 's', 'desk', 'active', 'a tab of an ended connection',
+              '2020-01-01T00:00:00.000Z', 600, '2020-01-01T00:00:00.000Z');
+      INSERT INTO tabs (id, claim_id, browser_id, driver_tab_id, state, opened_at)
+      VALUES ('its-tab', 'gone', 'desk', 'earlier', 'open', '2020-01-01T00:00:00.000Z');
+    `);
+
+    await runtime.sweep();
+
+    assert.deepEqual(
+      runtime.store.db.prepare('SELECT state, close_failed FROM tabs WHERE id = ?').get('its-tab'),
+      { state: 'closed', close_failed: 0 },
+    );
+    assert.equal(runtime.holds('desk'), false);
+  } finally {
+    runtime.close();
+    removeDirectory(directory);
+  }
+});

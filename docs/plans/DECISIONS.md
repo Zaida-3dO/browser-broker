@@ -3388,7 +3388,7 @@ deleting the thing that raised them:
    question:** the absolute legibility floor, which the study bounds but cannot answer, because no
    automated instrument can establish what a reader can read.
 
-## 13t. One process for every caller, when an attached browser should show one group
+## 13u. One process for every caller, when an attached browser should show one group
 
 The extension makes one tab group per connection and a connection cannot join another's group. A
 process per caller therefore puts each caller's tabs in a group of their own, and nothing the service
@@ -3396,7 +3396,14 @@ does inside a process changes that. So an operator may have one process serve th
 
 It is off by default, because it gives up "nothing is kept running". What it keeps: no port (a named
 pipe or a socket beside the store), one protocol (a caller's process only forwards lines), and every
-rule in the service layer. A caller that cannot reach the process serves itself.
+rule in the service layer. A caller that cannot reach the process serves itself, at the start or
+later, if the process goes and cannot be had again.
+
+What one process must keep apart, since a process each kept it apart for free: the act-site list is
+each caller's own, sent when it connects and read at every call; an arbitration transaction commits
+in the turn it began, so two callers never share one; and whether a page moved is counted per tab.
+It also never opens a browser connection only to close a tab: those of an ended connection are
+already closed.
 
 A process of its own gives its attached tabs back by exiting, so the shared process does that when a
 caller's stream ends, sweeps lapsed leases on a timer, lets an idle attached browser go, and ends

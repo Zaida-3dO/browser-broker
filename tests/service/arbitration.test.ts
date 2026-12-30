@@ -184,6 +184,16 @@ test('a lapsed lease is expired by an unrelated call from another session', asyn
   });
 });
 
+test('calls made at the same moment each get a transaction of their own', async () => {
+  // One process may serve several callers over one connection to the store.
+  await withSteppedStore(async (store) => {
+    const calls = [1, 2, 3].map(() =>
+      runArbitration({ store, name: 'sweep', adapter: 'cli', input: undefined }),
+    );
+    await Promise.all(calls);
+  });
+});
+
 test('a live lease is left alone by the sweep', async () => {
   // The control. Without it, a sweep that expired everything it touched
   // would pass the test above and destroy every lease in use.

@@ -1,5 +1,5 @@
 /**
- * Where the shared process listens (`DECISIONS.md` §13t).
+ * Where the shared process listens (`DECISIONS.md` §13u).
  *
  * A named pipe on Windows and a socket beside the store elsewhere. The name
  * carries a digest of the store, the build and the configuration, so a caller

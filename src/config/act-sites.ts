@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 
 import { StartupRefusal } from '../errors.ts';
@@ -226,24 +227,35 @@ export function createActSiteSource(options: ActSiteSourceOptions): ActSiteSourc
  */
 const sources = new WeakMap<readonly string[], ActSiteSource>();
 const followers = new WeakMap<Environment, ActSiteSource>();
+const callerFloor = new AsyncLocalStorage<readonly string[]>();
+
+/**
+ * Run `work` on behalf of a caller whose own `BROKER_ATTACHED_ACT_SITES` is
+ * `actSites`. A process serving several callers holds one environment, and each
+ * of them may act only on what it was started with.
+ */
+export function runForCaller<T>(actSites: readonly string[], work: () => T): T {
+  return callerFloor.run(actSites, work);
+}
 
 export function actSiteSourceOf(
   environment: Environment,
   log?: (line: string) => void,
 ): ActSiteSource {
-  // Keyed by the list itself: a long-lived process may be handed a new one,
-  // and a session holding this function has to see it.
+  // The list is chosen at each call, so a session holding this function answers
+  // for whoever is calling it.
   const current = (): ActSiteSource => {
-    const existing = sources.get(environment.attachedActSites);
+    const floor = callerFloor.getStore() ?? environment.attachedActSites;
+    const existing = sources.get(floor);
     if (existing !== undefined) return existing;
     const created = createActSiteSource({
-      env: environment.attachedActSites,
+      env: floor,
       ...(environment.attachedActSitesFile === undefined
         ? {}
         : { file: environment.attachedActSitesFile }),
       log: log ?? ((line) => process.stderr.write(`${line}\n`)),
     });
-    sources.set(environment.attachedActSites, created);
+    sources.set(floor, created);
     return created;
   };
   current();

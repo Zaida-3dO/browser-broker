@@ -245,7 +245,7 @@ export interface ArbitrationOutcome<T> {
 export type ArbitrationHandler<Input, Output> = (
   scope: ArbitrationScope,
   input: Input,
-) => ArbitrationOutcome<Output> | Promise<ArbitrationOutcome<Output>>;
+) => ArbitrationOutcome<Output>;
 
 /**
  * One registered arbitration operation.
@@ -982,7 +982,8 @@ export async function runArbitration<Input, Output>(
   const refusals: AppendEvent[] = [];
 
   try {
-    return await options.store.immediate(async ({ db }) => {
+    // Synchronous from here to the commit: see `immediate`.
+    return await options.store.immediate(({ db }) => {
       // Step 1, always, before anything the operation does. Unconditional is
       // the point: this is what makes the transaction a writer even when the
       // operation only asks a question (section 1.0a).
@@ -1012,7 +1013,7 @@ export async function runArbitration<Input, Output>(
       recordSweep(scope, swept);
 
       // Step 2: the operation answers from the reconciled state.
-      const outcome = (await operation.handler(scope, options.input)) as ArbitrationOutcome<Output>;
+      const outcome = operation.handler(scope, options.input) as ArbitrationOutcome<Output>;
 
       // Step 3 is handed to the transaction helper, which runs it after the
       // commit and outside every transaction. The sweep's own orphaned tabs

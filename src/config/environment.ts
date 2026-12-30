@@ -565,7 +565,7 @@ const DECLARATIONS = [
   },
   {
     /**
-     * `on` serves every caller from one process (`DECISIONS.md` §13t), which
+     * `on` serves every caller from one process (`DECISIONS.md` §13u), which
      * is what puts their tabs in one group in an attached browser. Off by
      * default: a process per caller needs nothing kept running.
      */

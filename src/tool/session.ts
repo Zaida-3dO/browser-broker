@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+
 import type { OperationName } from '../adapter/operations.ts';
 import type { BrokerService } from '../adapter/service-seam.ts';
 import { toolStdioAdapter } from './adapter.ts';
@@ -681,8 +683,10 @@ async function answerOrReportFailure(
 /** Split a byte stream into lines, for the real standard input. */
 export async function* linesFrom(input: AsyncIterable<string | Buffer>): AsyncGenerator<string> {
   let buffer = '';
+  // A character may be split between two chunks.
+  const decoder = new StringDecoder('utf8');
   for await (const chunk of input) {
-    buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let newline = buffer.indexOf('\n');
     while (newline !== -1) {
       yield buffer.slice(0, newline);
@@ -694,6 +698,7 @@ export async function* linesFrom(input: AsyncIterable<string | Buffer>): AsyncGe
   // would make the surface's behaviour depend on whether the caller's last
   // write happened to end in a newline, which is not a distinction any caller
   // knows it is making.
+  buffer += decoder.end();
   if (buffer.trim() !== '') {
     yield buffer;
   }
