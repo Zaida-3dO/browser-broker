@@ -52,18 +52,7 @@ Treat a finding as a **stop**, not a note to fix later — with one narrow, name
 not read that exception as licence to grade anything else in the table more gently; it applies to one
 thing only.
 
-**Exception: agent and crew codenames.** A worker instance's working codename — an internal identity
-assigned to a process, never a real person, host, credential or product — is **shorthand, not a
-secret**. It identifies no one and exposes nothing, so it does not belong in the same severity as the
-rest of that table.
-
-- **In commit messages and pull-request bodies, a codename is fine.** Narrating who built, reviewed
-  or fixed something by its working name is not a finding and does not need amending or a rebase.
-- **In tracked files, prefer role over name** — "the review found", "an earlier pass fixed" — because
-  a file is read long after a codename means anything to anyone. A surviving instance is a **note**,
-  worth clearing next time that file is already open, not a blocker on its own.
-- **Everything else in the table is unchanged.** Credentials, PII, paths, hosts and every other
-  private project name remain an unqualified stop.
+The one exception is worker codenames. Before you write one in a file, commit message or pull request, read `docs/public-repo-writing.md`.
 
 ### The rule this repository needs more than most: no real browsing surface
 
@@ -94,19 +83,7 @@ they bank, what their machine is called, which account is signed in. So:
 - **Never write a denylist of the real values into this repository.** Listing the actual names,
   hosts or usernames "so they can be grepped for" publishes precisely what the rule keeps out. Scan
   by category, using judgement.
-<!-- external-ref-ok-next-line: this rule has to quote the phrasing it forbids in order to state it -->
-- **Nothing is described by what it succeeds.** No predecessor, no prior state, no "replaces X", no
-  setup the reader is assumed to already run. Everything here reads as an application built from
-  scratch, because that is the only version a reader of a public repository can verify. Where a
-  decision's reasoning genuinely was *"because the other thing did X"*, rewrite it to the underlying
-  principle. That is almost always the better sentence, and it survives the other thing changing:
-
-  | Not this | This |
-  |---|---|
-  | "it stops the process explosion we had" | "process count is bounded by configuration, not by the number of connected clients" |
-  | "the shared login kept getting destroyed" | "a shared authenticated profile must not be destroyable by any single client's action" |
-  | "replaces the per-client guard scripts" | "rules enforced in one service layer cannot drift the way per-client scripts do" | <!-- external-ref-ok: this row has to quote the phrasing it forbids in order to teach it -->
-  | "it kept getting blocked by whatever else was running" | "the service must be startable on a host where unrelated browsers are already running" |
+- Before you write any sentence that compares this application with something else or with an earlier state of itself, read `docs/public-repo-writing.md`: nothing is described by what it succeeds.
 
 ### The check that enforces the last two rules
 
@@ -119,38 +96,7 @@ It matches **pattern shapes** — `today's`, `the old …`, `replaces`, `port of
 private address literal, a URL whose host is not one this repository is allowed to name — and
 deliberately **never a list of the real values**, per the rule above.
 
-**A green run means the recurring phrasings are absent. It does not mean the prose is clean** — and
-the difference is worth knowing before you trust a tick. No shape matches a private proper noun
-dropped into a sentence, or a sentence that only makes sense to someone who has seen a system this
-repository does not contain. The script's header records exactly where its edges are. So the check is
-a backstop that keeps the recurring phrasings from eating the attention **reading the diff** needs —
-not a substitute for doing it.
-
-**Recording a deliberate exception.** Some shapes have honest in-repo uses. Waive one line at a time,
-with a reason, in a comment the language already supports:
-
-```markdown
-<!-- external-ref-ok: why this one is really about this repository -->
-// external-ref-ok-next-line: why this one is really about this repository
-```
-
-A waiver's own line is never scanned, so `external-ref-ok` covers the line it sits on and
-`external-ref-ok-next-line` covers **that line and the one after**. A waiver covers the *whole* line,
-so attach it precisely — on a long wrapped line it can silence more than you meant, and the run
-summary reports how many matches a tree's waivers are silencing so creep stays visible.
-
-**Counting waivers: say which number you mean.** The run summary's phrasing —
-`N waivers active, silencing M matches` — counts **live** waivers: comment markers outside a fenced
-code block. It is deliberately *not* the number of `external-ref-ok` strings a `grep` finds, because
-**a waiver inside a fence is documentation rather than a waiver** (the block just above is the
-example: it teaches the syntax and must not silence anything). Grepping therefore returns a larger
-number than the runner reports, and both are correct about different things. Three agents have read
-the two figures as a contradiction, so when quoting a count, name it as *live waivers* or as *marker
-occurrences* rather than as a bare number.
-
-**The reason is mandatory and must read as a phrase**, not padding — a waiver that says nothing fails
-the check itself, so silencing it always costs an explanation that lands in the diff beside the text
-it excuses. Prefer rewording: most matches are easier to fix than to justify.
+Before you trust a green run or waive a match, read `docs/external-refs-check.md`.
 
 ### If something sensitive is committed
 
@@ -181,35 +127,7 @@ covered by the integration tests" is not an answer when those do not exist yet.
 
 If a change is genuinely untestable, say why in the pull request rather than skipping quietly.
 
-### A rejection test asserts the physical side-effect, not just the response
-
-This is the rule most specific to this codebase, and the reason a **fake browser driver lands early**
-rather than arriving late as a testing convenience.
-
-Every operation here has a physical consequence: a tab opens, a page navigates, a capture is written.
-So an assertion that a call returned `denied` proves almost nothing on its own — **a guard that
-returns "denied" after the tab has already opened is worse than no guard**, because it reports a
-refusal that did not happen and everything downstream believes it.
-
-So a rejection test asserts two things: the response the caller got, **and** that the driver was
-never asked to do the thing. Same for capacity — refusing an over-budget claim means the tab count
-did not move. If the test cannot observe the side-effect, the test is not finished; wire the fake
-driver's call log into it.
-
-### Every gating script ships a self-test
-
-Any script used as a gate — the checks under `scripts/` that CI runs on every pull request — must
-ship a test proving it **fails on a seeded violation**, not merely that it passes on clean input. A
-gate only ever proven to pass has never been run against the thing it exists to catch, and a check
-that cannot fail is a no-op with a green tick beside it.
-
-That test must also **state plainly what a green result does, and does not, mean.** A check written
-against a fixed set of known shapes can only certify the absence of those shapes; it was never taught
-to look for anything else, and a shape it was never given cannot be caught by widening intent alone.
-`scripts/check-external-refs.mjs` and its test are the precedent: the script's header states outright
-that a green run means the recurring phrasings are absent rather than that the prose is clean, and
-the test both seeds a violation to prove the gate fires and pins the exemption lists so they cannot
-be widened quietly.
+Before you write a rejection test or a gating script, read `docs/testing.md`.
 
 ---
 
@@ -232,67 +150,7 @@ Two things this authorisation does **not** cover, because they are not merges:
 If review finds something genuinely blocking, fix it and re-review — do not merge and file a
 follow-up.
 
-### Never leave a pull request unwatched
-
-**When you open one, immediately start something that waits on its CI** — a backgrounded
-`gh pr checks <n> --watch` with a timeout, so it returns either when the checks finish or when the
-timeout expires, whichever comes first. Then act on the result.
-
-Without it, branches get opened and quietly forgotten: the work is done, the checks went green, and
-nothing merges because everyone moved on. **A pull request nobody is waiting on is indistinguishable
-from one that failed.**
-
-### Green is not the same as right
-
-When several pull requests solve the same problem, **do not merge whichever went green first.** A
-change that does less will often pass more easily — precisely because it left something stale behind.
-Compare what they actually do, and prefer the one that finishes the job even if it needs a fix first.
-
-The shape to watch for: two changes bump a dependency and pass; a third does the full migration,
-including the companion tooling that has to move with it, and fails on a formatting nit. Merging on
-green picks one of the first two and leaves the mismatch buried.
-
-### Your pull request must be mergeable into `main` as it is *now*, not as it was when you branched
-
-Required checks on `main` are **strict**: a branch has to be up to date with `main` before it can
-merge. Passing checks is not enough — a green pull request that is `BEHIND` still cannot go in.
-
-**Several agents usually work in parallel here, so `main` moves while you work.** Assume it will.
-Your job is not finished when your change works; it is finished when your change works **on top of
-current `main`**.
-
-```bash
-git fetch origin
-git rebase origin/main          # force-pushing your own feature branch is fine — only main is protected
-```
-
-- **Rebase, never merge.** `main` requires linear history, so a merge commit cannot land.
-- **Expect conflicts in shared files.** The package manifest, the lockfile and config files are the
-  usual casualties, because dependency and tooling changes touch them constantly. Take `main`'s
-  version of anything you did not deliberately change, then re-apply only your own additions on top.
-  **Never revert someone else's landed change to resolve a conflict** — if `main` upgraded a
-  dependency, keep the upgrade.
-- **For a lockfile, regenerate rather than hand-merge.** Run the install again after the rebase; a
-  hand-resolved lockfile is unreliable.
-- **Re-run the full verification after rebasing, not just before.** You are now on code you have
-  never tested against, and a rebase that quietly breaks the build is worse than being behind because
-  it looks finished.
-- **If `main` moves again while you wait on review, rebase again.** Being current is a state you
-  hold, not a step you complete.
-
-### Branch from `main`, never from another pull request's branch
-
-CI's `pull_request` trigger filters on `branches: [main]`, so a pull request opened against a branch
-that is itself not `main` matches no event and runs **zero** checks — and no runs at all reads as
-quiet, not red, which is easy to miss when several agents are working in parallel. **No checks is not
-the same claim as checks passed.**
-
-There is a sharp corollary worth knowing before it bites: merging a parent pull request with
-`--delete-branch` **auto-closes anything still open against that branch**, and reopening or
-retargeting the closed one does not recover it — the only way out is a fresh pull request from the
-same unchanged branch against `main`. Do not rebase onto `main` hoping to recover it either: an
-approval is granted against a specific set of commit shas, and a rebase mints a fresh set, so a
-rebase always needs a fresh approval to match.
+Before you open, rebase or merge a pull request, read `docs/pull-requests.md` (watch its CI; rebase onto current `main`, never merge it in; branch from `main` only).
 
 ### Do not pull the ground out from under a running crew
 
