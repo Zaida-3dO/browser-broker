@@ -840,15 +840,6 @@ function readNaming(
   return { browserLabels, browserUses, browserAliases };
 }
 
-/**
- * The extension offers its token as a whole assignment to copy. Pasted after
- * the `=` of a setting here, that would be sent as the token and refused, so
- * the assignment's own name is taken off.
- */
-function bareToken(raw: string): string {
-  return raw.replace(/^PLAYWRIGHT_MCP_EXTENSION_TOKEN=/u, '');
-}
-
 export interface Environment extends BrowserNaming {
   /** `BROKER_SHARED_PROCESS=on`: one process serves every caller. */
   readonly sharedProcess?: boolean;
@@ -1792,8 +1783,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
 
   const attachedTabs = getNumber('BROKER_ATTACHED_TABS');
   const attachedExtensionId = getOptionalToken('BROKER_ATTACHED_EXTENSION_ID');
-  const sharedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
-  const attachedToken = sharedToken === undefined ? undefined : bareToken(sharedToken);
+  const attachedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
   const attachedActSites = getList('BROKER_ATTACHED_ACT_SITES');
   const attachedActSitesFile = getOptional('BROKER_ATTACHED_ACT_SITES_FILE');
   const ownerGrantSecret = getOptionalToken('BROKER_OWNER_GRANT_SECRET');
@@ -1968,7 +1958,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
         `${key} is set but is not a readable value: it contains a null byte.`,
       );
     }
-    attachedTokens.set(browser, bareToken(raw));
+    attachedTokens.set(browser, raw);
   }
 
   const everyBrowser = [...regularBrowsers, ...privateBrowsers, ...attachedBrowsers];

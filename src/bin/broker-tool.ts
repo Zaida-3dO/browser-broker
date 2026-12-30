@@ -16,6 +16,10 @@ import { linesFrom, serveSession } from '../tool/session.ts';
  * and nothing to leave running — this file reads standard input until it
  * ends, and then the process has nothing left to do.
  *
+ * With `BROKER_SHARED_PROCESS=on` that changes in one respect: this process
+ * only carries lines to and from a shared one, which it starts when nobody has
+ * (`host/forward.ts`), and serves the session itself when it cannot reach it.
+ *
  * ── Why the loop is not in this file ────────────────────────────────────
  *
  * Everything above the streams lives in `session.ts` and is importable, so
@@ -48,7 +52,9 @@ import { linesFrom, serveSession } from '../tool/session.ts';
  */
 
 const shared = await sharedHost();
-if (shared !== undefined) {
+if (shared === undefined) {
+  await serveHere();
+} else {
   await forwardSession({
     input: process.stdin,
     write: (line) => process.stdout.write(`${line}\n`),
@@ -56,7 +62,6 @@ if (shared !== undefined) {
     first: shared.first,
     actSites: process.env[ACT_SITES_VARIABLE],
   });
-  process.exit(0);
 }
 
 /**
@@ -68,8 +73,7 @@ async function sharedHost() {
     const environment = readEnvironment();
     if (environment.sharedProcess !== true) return undefined;
     const address = hostAddress(process.env, environment.databasePath);
-    const connect = () =>
-      connectHost(address, () => startHost(environment.sharedHostStart));
+    const connect = () => connectHost(address, () => startHost(environment.sharedHostStart));
     const first = await connect();
     if (first === undefined) {
       process.stderr.write('the shared process could not be reached; serving from this one\n');
@@ -81,33 +85,38 @@ async function sharedHost() {
   }
 }
 
-let runtime;
-let startupRefusal: { rule: string; message: string; version: string } | undefined;
-try {
-  runtime = await createRuntime({ adapter: 'tool-stdio' });
-} catch (error) {
-  if (!(error instanceof BrokerError)) {
-    throw error;
+/** A service of this process's own, for the length of the session. */
+async function serveHere(): Promise<void> {
+  let runtime;
+  let startupRefusal: { rule: string; message: string; version: string } | undefined;
+  try {
+    runtime = await createRuntime({ adapter: 'tool-stdio' });
+  } catch (error) {
+    if (!(error instanceof BrokerError)) {
+      throw error;
+    }
+    process.stderr.write(`refused (${error.rule}): ${error.message}\n`);
+    // The version only labels the refusal, so failing to read it must not turn
+    // a readable refusal into a process that dies before it serves anything.
+    startupRefusal = {
+      rule: error.rule,
+      message: error.message,
+      version: await readVersion().catch(() => 'unknown'),
+    };
   }
-  process.stderr.write(`refused (${error.rule}): ${error.message}\n`);
-  // The version only labels the refusal, so failing to read it must not turn
-  // a readable refusal into a process that dies before it serves anything.
-  startupRefusal = {
-    rule: error.rule,
-    message: error.message,
-    version: await readVersion().catch(() => 'unknown'),
-  };
-}
 
-try {
-  await serveSession(linesFrom(process.stdin), {
-    service: runtime?.service ?? serviceUnavailable(startupRefusal),
-    ...(runtime === undefined ? {} : { browserGuide: browserChoiceGuidance(runtime.environment) }),
-    streams: {
-      write: (line) => process.stdout.write(`${line}\n`),
-      log: (line) => process.stderr.write(`${line}\n`),
-    },
-  });
-} finally {
-  runtime?.close();
+  try {
+    await serveSession(linesFrom(process.stdin), {
+      service: runtime?.service ?? serviceUnavailable(startupRefusal),
+      ...(runtime === undefined
+        ? {}
+        : { browserGuide: browserChoiceGuidance(runtime.environment) }),
+      streams: {
+        write: (line) => process.stdout.write(`${line}\n`),
+        log: (line) => process.stderr.write(`${line}\n`),
+      },
+    });
+  } finally {
+    runtime?.close();
+  }
 }

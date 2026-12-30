@@ -4,8 +4,8 @@
  * A named pipe on Windows and a socket beside the store elsewhere. The name
  * carries a digest of the store, the build and the configuration, so a caller
  * only ever reaches a process that reads them as it does: after an upgrade or
- * an edit to the settings, the next caller starts a new one and the old one
- * drains. The act-site list is left out, because callers may differ on it and
+ * an edit to the settings, the next caller starts a new one, and one already
+ * running keeps serving only the callers it has. The act-site list is left out, because callers may differ on it and
  * hand theirs over when they connect.
  */
 import { createHash } from 'node:crypto';
@@ -44,6 +44,7 @@ export function hostAddress(
     .digest('hex')
     .slice(0, 16);
   return platform === 'win32'
-    ? `\\\\.\\pipe\\browser-broker-${digest}`
+    ? // external-ref-ok-next-line: the platform's named-pipe namespace, not a machine path
+      `\\\\.\\pipe\\browser-broker-${digest}`
     : path.join(path.dirname(databasePath), `host-${digest}.sock`);
 }

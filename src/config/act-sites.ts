@@ -221,9 +221,11 @@ export function createActSiteSource(options: ActSiteSourceOptions): ActSiteSourc
  * The doors are built in different places (the service operations, the
  * browser-session provider) and must agree about the list they are asked
  * about, so they take it from here rather than each building their own.
- * Keyed by the environment object, which is one snapshot per process.
+ * Sources are kept by the list they were built from, and each environment has
+ * one function that follows whichever list it holds now.
  */
 const sources = new WeakMap<readonly string[], ActSiteSource>();
+const followers = new WeakMap<Environment, ActSiteSource>();
 
 export function actSiteSourceOf(
   environment: Environment,
@@ -245,5 +247,7 @@ export function actSiteSourceOf(
     return created;
   };
   current();
-  return () => current()();
+  const follower = followers.get(environment) ?? (() => current()());
+  followers.set(environment, follower);
+  return follower;
 }

@@ -1,5 +1,5 @@
 import { recordTabCloseFailed, recordTabClosed, settleUnopenedTab } from './arbitration.ts';
-import { sweepLapsed, type CloseOrphanedTab } from './arbitration.ts';
+import { runArbitration, type CloseOrphanedTab } from './arbitration.ts';
 import { settleStrandedTabs } from './reconcile.ts';
 import { countStrandedTabsFor } from './tabs.ts';
 import type { BrokerService } from '../adapter/service-seam.ts';
@@ -361,7 +361,14 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
           "SELECT 1 AS one FROM claims WHERE browser_id = ? AND state IN ('queued', 'active') LIMIT 1",
         )
         .get(browser) !== undefined,
-    sweep: () => sweepLapsed({ store, adapter: options.adapter, closeTab }),
+    sweep: () =>
+      runArbitration<undefined, void>({
+        store,
+        name: 'sweep',
+        adapter: options.adapter,
+        input: undefined,
+        closeTab,
+      }),
     close: () => {
       if (closed) {
         return;

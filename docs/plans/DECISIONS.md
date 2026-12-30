@@ -3398,7 +3398,7 @@ It is off by default, because it gives up "nothing is kept running". What it kee
 pipe or a socket beside the store), one protocol (a caller's process only forwards lines), and every
 rule in the service layer. A caller that cannot reach the process serves itself.
 
-Exiting used to be what gave a caller's attached tabs back, so the shared process does that when a
+A process of its own gives its attached tabs back by exiting, so the shared process does that when a
 caller's stream ends, sweeps lapsed leases on a timer, lets an idle attached browser go, and ends
 itself when nothing is left. Launched browsers' leases outlive their caller as before.
 

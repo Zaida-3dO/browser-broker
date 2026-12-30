@@ -14,7 +14,8 @@ import { createHost, IDLE_BROWSER_MS, IDLE_HOST_MS } from '../../src/host/serve.
 const address = (): string => {
   const name = `broker-test-${randomUUID().slice(0, 8)}`;
   return process.platform === 'win32'
-    ? `\\\\.\\pipe\\${name}`
+    ? // external-ref-ok-next-line: the platform's named-pipe namespace, not a machine path
+      `\\\\.\\pipe\\${name}`
     : path.join(os.tmpdir(), `${name}.sock`);
 };
 
@@ -60,7 +61,9 @@ test('callers share one service, give their attached tabs back on leaving, and t
   const where = address();
   const served: Promise<void>[] = [];
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
-    served.push(host.serve(socket, (line) => socket.write(`${line}\n`)).then(() => void socket.end()));
+    served.push(
+      host.serve(socket, (line) => socket.write(`${line}\n`)).then(() => void socket.end()),
+    );
   });
   let started = 0;
   const connect = (): Promise<net.Socket | undefined> =>
