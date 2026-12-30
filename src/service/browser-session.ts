@@ -253,6 +253,8 @@ export interface BrowserSessions {
    * by anybody.
    */
   readonly close: () => Promise<void>;
+  /** Let go of one browser's connection; the next caller opens another. */
+  readonly detach: (browser: BrowserId) => Promise<void>;
 }
 
 export function browserSessionProvider(options: BrowserSessionProviderOptions): BrowserSessions {
@@ -460,10 +462,18 @@ export function browserSessionProvider(options: BrowserSessionProviderOptions): 
 
   const holds = (browser: BrowserId): boolean => settled.has(browser) || inFlight.has(browser);
 
+  const detach = async (browser: BrowserId): Promise<void> => {
+    const open = settled.get(browser);
+    settled.delete(browser);
+    inFlight.delete(browser);
+    await open?.detach().catch(() => undefined);
+  };
+
   return {
     session,
     liveness,
     holds,
+    detach,
     close: async () => {
       for (const open of settled.values()) {
         try {

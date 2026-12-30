@@ -973,6 +973,14 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   #openTail: Promise<unknown> = Promise.resolve();
 
+  /**
+   * The blank tab the connect page turned into, until a lease takes it.
+   *
+   * The extension leaves that tab in the connection's group. Handing it to the
+   * first lease is what keeps the group free of a tab nobody asked for.
+   */
+  #spare: number | undefined;
+
   readonly #outputDirectory: string;
   #artifactsWritten = 0;
 
@@ -1042,6 +1050,11 @@ export class AttachedBrowserSession implements BrowserSession {
       this.#detached.delete(tabId);
       this.#reattached.add(tabId);
     });
+
+    // What the connection holds before anything is opened on it: with nothing
+    // picked by a person, the connect page's own tab and no other.
+    const tabs = this.#bridge.tabs();
+    if (tabs.length === 1 && tabs[0]?.url === 'about:blank') this.#spare = tabs[0].id;
   }
 
   describe(): BrowserDescription {
@@ -1067,7 +1080,24 @@ export class AttachedBrowserSession implements BrowserSession {
     return turn;
   }
 
+  /** The connect page's blank tab, if it is still there and still blank. */
+  #takeSpare(): TabHandle | undefined {
+    const tabId = this.#spare;
+    this.#spare = undefined;
+    if (tabId === undefined || !this.#bridge.isOurs(tabId) || this.#detached.has(tabId)) {
+      return undefined;
+    }
+    this.#pairAll();
+    const handle = handleFor(tabId);
+    const page = this.#pages.get(handle);
+    // Still blank: a person may have typed an address into it since.
+    if (page === undefined || page.isClosed() || page.url() !== 'about:blank') return undefined;
+    return { browser: this.#browser, driverTabId: handle };
+  }
+
   async #openTabNow(): Promise<TabHandle> {
+    const spare = this.#takeSpare();
+    if (spare !== undefined) return spare;
     // No keeper tab here, and none is owed: the keeper exists so a headed
     // browser this service started survives its last tab closing. His browser
     // is alive because he is using it, and a blank tab added to his window is

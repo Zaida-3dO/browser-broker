@@ -223,21 +223,27 @@ export function createActSiteSource(options: ActSiteSourceOptions): ActSiteSourc
  * about, so they take it from here rather than each building their own.
  * Keyed by the environment object, which is one snapshot per process.
  */
-const sources = new WeakMap<Environment, ActSiteSource>();
+const sources = new WeakMap<readonly string[], ActSiteSource>();
 
 export function actSiteSourceOf(
   environment: Environment,
   log?: (line: string) => void,
 ): ActSiteSource {
-  const existing = sources.get(environment);
-  if (existing !== undefined) return existing;
-  const created = createActSiteSource({
-    env: environment.attachedActSites,
-    ...(environment.attachedActSitesFile === undefined
-      ? {}
-      : { file: environment.attachedActSitesFile }),
-    log: log ?? ((line) => process.stderr.write(`${line}\n`)),
-  });
-  sources.set(environment, created);
-  return created;
+  // Keyed by the list itself: a long-lived process may be handed a new one,
+  // and a session holding this function has to see it.
+  const current = (): ActSiteSource => {
+    const existing = sources.get(environment.attachedActSites);
+    if (existing !== undefined) return existing;
+    const created = createActSiteSource({
+      env: environment.attachedActSites,
+      ...(environment.attachedActSitesFile === undefined
+        ? {}
+        : { file: environment.attachedActSitesFile }),
+      log: log ?? ((line) => process.stderr.write(`${line}\n`)),
+    });
+    sources.set(environment.attachedActSites, created);
+    return created;
+  };
+  current();
+  return () => current()();
 }

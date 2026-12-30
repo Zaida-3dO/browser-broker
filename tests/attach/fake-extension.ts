@@ -45,6 +45,7 @@ export class FakeExtension {
   // real client keys its frame sessions by that; the fake keeps the pairing
   // per tab so the two answers never drift apart.
   private readonly _targetByTab = new Map<number, string>();
+  private readonly _urlByTab = new Map<number, string>();
   private readonly _opts: FakeExtensionOptions;
   private readonly _pending = new Map<number, (result: unknown) => void>();
 
@@ -68,6 +69,12 @@ export class FakeExtension {
   async initialize(): Promise<void> {
     this.sendEvent('extension.initialized', [{ protocolVersion: this._opts.protocolVersion ?? 2 }]);
     await Promise.resolve();
+  }
+
+  /** A tab the connection starts with, as the connect page's blank tab is. */
+  holdTab(tab: { id: number; url: string; title?: string }): void {
+    this._urlByTab.set(tab.id, tab.url);
+    this.sendEvent('chrome.tabs.onCreated', [tab]);
   }
 
   sendEvent(method: string, params: unknown[]): void {
@@ -195,7 +202,7 @@ export class FakeExtension {
         frameTree: {
           frame: {
             id: frameId,
-            url: 'https://example.com/fake',
+            url: (tabId !== undefined && this._urlByTab.get(tabId)) || 'https://example.com/fake',
             securityOrigin: 'https://example.com',
             mimeType: 'text/html',
           },

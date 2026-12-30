@@ -1044,6 +1044,35 @@ export async function runArbitration<Input, Output>(
 }
 
 /**
+ * The sweep on its own, for a process that outlives its calls (`DECISIONS.md`
+ * §13t). Every operation runs it first; this is for when none arrives.
+ */
+export async function sweepLapsed(options: {
+  readonly store: StoreHandle;
+  readonly adapter: EventAdapter;
+  readonly closeTab: CloseOrphanedTab;
+}): Promise<void> {
+  await options.store.immediate(({ db }) => {
+    const swept = sweep(db);
+    lapseUnansweredSignIns(db, swept.sweptAt, options.adapter);
+    recordSweep(
+      {
+        db,
+        swept,
+        adapter: options.adapter,
+        closeAfterCommit: () => undefined,
+        recordRefusal: () => undefined,
+      },
+      swept,
+    );
+    return Promise.resolve({
+      value: undefined,
+      afterCommit: swept.orphanedTabs.map((tab) => () => options.closeTab(tab)),
+    });
+  });
+}
+
+/**
  * Write the collected refusal rows, outside the transaction that produced
  * them.
  *

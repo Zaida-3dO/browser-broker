@@ -3387,3 +3387,23 @@ deleting the thing that raised them:
    which is what let that study learn anything. **What remains open is narrower than the original
    question:** the absolute legibility floor, which the study bounds but cannot answer, because no
    automated instrument can establish what a reader can read.
+
+## 13t. One process for every caller, when an attached browser should show one group
+
+The extension makes one tab group per connection and a connection cannot join another's group. A
+process per caller therefore puts each caller's tabs in a group of their own, and nothing the service
+does inside a process changes that. So an operator may have one process serve them all.
+
+It is off by default, because it gives up "nothing is kept running". What it keeps: no port (a named
+pipe or a socket beside the store), one protocol (a caller's process only forwards lines), and every
+rule in the service layer. A caller that cannot reach the process serves itself.
+
+Exiting used to be what gave a caller's attached tabs back, so the shared process does that when a
+caller's stream ends, sweeps lapsed leases on a timer, lets an idle attached browser go, and ends
+itself when nothing is left. Launched browsers' leases outlive their caller as before.
+
+The connect page's own tab becomes the blank tab of the group, so the first lease is given that tab
+instead of a second one beside it.
+
+Rejected: shipping a changed extension that merges groups by title. It moves the fix into something
+the operator must install by hand in every profile and keep in step with the upstream one.

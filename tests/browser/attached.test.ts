@@ -510,6 +510,29 @@ test('listTabs reports exactly the ownership mirror: a tab the extension did not
   }
 });
 
+test("the connect page's blank tab is the first lease's tab, not one left over", async () => {
+  const bridge = await connect({ clientName: 'attached test', extensionId: EXTENSION_ID });
+  const ext = await FakeExtension.connect(bridge.extensionEndpoint, { origin: EXTENSION_ORIGIN });
+  ext.holdTab({ id: 7, url: 'about:blank' });
+  await ext.initialize();
+  await waitFor(() => bridge.tabs().length === 1, 'the blank tab to be announced');
+  const session = await attachOverBridge(bridge, {
+    browser: BROWSER,
+    clientName: 'attached test',
+    extensionId: EXTENSION_ID,
+  });
+  try {
+    const first = await session.openTab();
+    assert.equal(ext.sawCall('chrome.tabs.create'), false, 'no second tab beside the blank one');
+    const second = await session.openTab();
+    assert.notEqual(second.driverTabId, first.driverTabId);
+    assert.equal((await session.listTabs()).length, 2);
+    assert.equal(await session.closeTab(first), 'closed');
+  } finally {
+    session.detach().catch(() => undefined);
+  }
+});
+
 test('two opens racing through one session bind two handles, not one handle twice', async () => {
   // The mirror is the address book here, so "which fresh entry is mine"
   // is decided by a snapshot diff — and an unserialised pair of opens

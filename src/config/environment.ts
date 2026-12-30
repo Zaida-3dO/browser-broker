@@ -565,6 +565,27 @@ const DECLARATIONS = [
   },
   {
     /**
+     * `on` serves every caller from one process (`DECISIONS.md` §13t), which
+     * is what puts their tabs in one group in an attached browser. Off by
+     * default: a process per caller needs nothing kept running.
+     */
+    key: 'BROKER_SHARED_PROCESS',
+    kind: 'enum',
+    fallback: 'off',
+    allowed: ['off', 'on'],
+    unit: 'whether one process serves every caller',
+  },
+  {
+    /**
+     * The command that starts the shared process, for a supervisor that would
+     * otherwise end it along with whichever caller started it. Unset, a caller
+     * starts it itself, detached.
+     */
+    key: 'BROKER_SHARED_HOST_START',
+    kind: 'optional-command',
+  },
+  {
+    /**
      * The sites an attached browser may be **acted on** (§3.5 of the attach
      * safety plan): exact hosts or `*.`-prefixed wildcard domains.
      *
@@ -819,7 +840,20 @@ function readNaming(
   return { browserLabels, browserUses, browserAliases };
 }
 
+/**
+ * The extension offers its token as a whole assignment to copy. Pasted after
+ * the `=` of a setting here, that would be sent as the token and refused, so
+ * the assignment's own name is taken off.
+ */
+function bareToken(raw: string): string {
+  return raw.replace(/^PLAYWRIGHT_MCP_EXTENSION_TOKEN=/u, '');
+}
+
 export interface Environment extends BrowserNaming {
+  /** `BROKER_SHARED_PROCESS=on`: one process serves every caller. */
+  readonly sharedProcess?: boolean;
+  /** How to start the shared process, as words (`BROKER_SHARED_HOST_START`). */
+  readonly sharedHostStart?: readonly string[] | undefined;
   /** Each attached browser's own connect token. **Carried, never echoed.** */
   readonly attachedTokens?: ReadonlyMap<string, string>;
   readonly databasePath: string;
@@ -1758,7 +1792,8 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
 
   const attachedTabs = getNumber('BROKER_ATTACHED_TABS');
   const attachedExtensionId = getOptionalToken('BROKER_ATTACHED_EXTENSION_ID');
-  const attachedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
+  const sharedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
+  const attachedToken = sharedToken === undefined ? undefined : bareToken(sharedToken);
   const attachedActSites = getList('BROKER_ATTACHED_ACT_SITES');
   const attachedActSitesFile = getOptional('BROKER_ATTACHED_ACT_SITES_FILE');
   const ownerGrantSecret = getOptionalToken('BROKER_OWNER_GRANT_SECRET');
@@ -1933,7 +1968,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
         `${key} is set but is not a readable value: it contains a null byte.`,
       );
     }
-    attachedTokens.set(browser, raw);
+    attachedTokens.set(browser, bareToken(raw));
   }
 
   const everyBrowser = [...regularBrowsers, ...privateBrowsers, ...attachedBrowsers];
@@ -1951,6 +1986,8 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     browserUses,
     browserAliases,
     ...(defaultBrowser === undefined ? {} : { defaultBrowser }),
+    sharedProcess: get('BROKER_SHARED_PROCESS') === 'on',
+    sharedHostStart: getOptionalCommand('BROKER_SHARED_HOST_START'),
     attachedTokens,
     databasePath: get('BROKER_DB'),
     configuredDatabasePath: env['BROKER_DB'],

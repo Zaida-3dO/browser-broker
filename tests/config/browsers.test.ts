@@ -523,6 +523,11 @@ test('each attached browser is sent its own token, and never another profile the
       ['first', undefined],
     ],
     ['one each', { BROKER_BROWSER_ONE_TOKEN: 'a', BROKER_BROWSER_TWO_TOKEN: 'b' }, ['a', 'b']],
+    [
+      'the copied assignment is taken off',
+      { BROKER_BROWSER_ONE_TOKEN: 'PLAYWRIGHT_MCP_EXTENSION_TOKEN=a' },
+      ['a', undefined],
+    ],
     ['shared alone over two profiles goes to neither', {}, [undefined, undefined]],
   ];
   for (const [label, extra, expected] of cases) {

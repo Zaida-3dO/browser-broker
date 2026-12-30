@@ -1,4 +1,5 @@
 import { recordTabCloseFailed, recordTabClosed, settleUnopenedTab } from './arbitration.ts';
+import { sweepLapsed, type CloseOrphanedTab } from './arbitration.ts';
 import { settleStrandedTabs } from './reconcile.ts';
 import { countStrandedTabsFor } from './tabs.ts';
 import type { BrokerService } from '../adapter/service-seam.ts';
@@ -74,6 +75,11 @@ export interface Runtime {
    * adding them there fails the build"*.
    */
   readonly session: BrowserSessionProvider;
+  /** What a process that outlives its calls needs (`DECISIONS.md` §13t). */
+  readonly holds: (browser: string) => boolean;
+  readonly detach: (browser: string) => Promise<void>;
+  readonly hasClaim: (browser: string) => boolean;
+  readonly sweep: () => Promise<void>;
   /** Release the store. Safe to call more than once. */
   readonly close: () => void;
 }
@@ -228,6 +234,93 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     }
   };
 
+  const closeTab: CloseOrphanedTab = async (tab) => {
+    const session = await browsers.session(tab.browserId);
+    const opened = await resolveDriverTab(store.db, tab.tabId);
+    if (opened === undefined) {
+      // **A row with no driver name is settled here, not left behind.**
+      //
+      // This used to return without calling either recorder, which left the
+      // row at `closing` — the state meaning "the tool was asked and has not
+      // answered" — with `close_attempts` at zero, forever. Nothing later
+      // could reach it: the vanished-page path reads only tabs of *active*
+      // leases, and this lease has ended. That is a leak with the same
+      // fingerprint as the one `recordTabClosed` was written to fix, and it
+      // survived that fix because it never reaches the recorders at all.
+      //
+      // ── Which `undefined` this actually is ────────────────────────────
+      //
+      // `resolveDriverTab` answers `undefined` for two different stores: a
+      // row whose `driver_tab_id` is null, and **no row at all**. Only the
+      // second can arrive here, and the schema is what decides that:
+      // `step-004-tab-never-opened.ts` CHECKs that a live row must say
+      // whether it has a driver name —
+      //
+      //   state NOT IN ('opening','open','closing')
+      //   OR (state = 'opening') = (driver_tab_id IS NULL)
+      //
+      // — so `closing` with a null name cannot exist, and `closing` is
+      // exactly what `updateSweptTabs` selects the rows handed here. The
+      // null-name case belongs to `opening`, which that function settles
+      // straight to `closed` without ever passing through `closing`.
+      //
+      // So this branch means the row is gone: deleted, or never written.
+      // There is no page to ask about and nothing to wait for either way.
+      //
+      // Settled to `closed` rather than recorded as a failure because
+      // `close_failed = 1` means a browser said the page is still there,
+      // and no browser said anything here. The UPDATE is a no-op when the
+      // row is genuinely absent, which is the common case and is harmless
+      // — it is written so that a row present but unresolvable for any
+      // other reason is still settled rather than left waiting forever.
+      settleUnopenedTab(store.db, tab.tabId, new Date().toISOString());
+      await drainStrandedTabs(tab.browserId, session);
+      return;
+    }
+    // **The answer is written down either way.** `closing` means "the tool
+    // was asked and has not answered", so a close that returns and is never
+    // recorded leaves a row saying that forever — which is what happened,
+    // 22 rows deep, until a person noticed his browser had filled with
+    // pages no lease owned.
+    //
+    // A failure is recorded rather than thrown: §2.4b's "a leaked tab is
+    // not a leaked lease" means the capacity is already back, and failing
+    // the release over the page would fail a call that did its job.
+    //
+    // ── Recorded closed only on `closed`, and why that is the whole fix ──
+    //
+    // The driver used to answer `Promise<void>`, so "I ended the page" and
+    // "I could not find it" arrived here identically and this wrote
+    // `state='closed', close_failed=0` for both. That is the defect, and its
+    // worst property is that it **hid itself**: `doctor` counts rows
+    // stranded at `closing` and `status` selects `close_failed = 1`, so a
+    // row that went straight to `closed` is invisible to every instrument
+    // built to find leaked pages. The store read twelve clean closes while
+    // three released pages sat open on a person's screen.
+    //
+    // So the outcome decides the row. `not_found` and `refused` are both
+    // recorded as a close that did not happen — not because either is an
+    // error, but because neither is evidence that a page is gone, and
+    // `close_failed = 1` is the flag that makes a row *visible* to the
+    // operator tooling. **A row that overstates its knowledge is worse than
+    // one that admits a page may still be open**: the second gets looked at.
+    //
+    // `refused` in practice means the keeper, which no lease should ever
+    // name; if one does, that is exactly the anomaly worth surfacing rather
+    // than recording as a tidy success.
+    try {
+      const outcome = await session.closeTab({ browser: tab.browserId, driverTabId: opened });
+      if (outcome === 'closed') {
+        recordTabClosed(store.db, tab.tabId, new Date().toISOString());
+      } else {
+        recordTabCloseFailed(store.db, tab.tabId, new Date().toISOString());
+      }
+    } catch {
+      recordTabCloseFailed(store.db, tab.tabId, new Date().toISOString());
+    }
+    await drainStrandedTabs(tab.browserId, session);
+  };
+
   const broker = createBroker({
     store,
     environment,
@@ -247,92 +340,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     // permanent state rather than a failure mode: an expired lease's page
     // stays open for the life of the browser. Reclaiming capacity does not
     // depend on a browser; reclaiming the page does.
-    closeTab: async (tab) => {
-      const session = await browsers.session(tab.browserId);
-      const opened = await resolveDriverTab(store.db, tab.tabId);
-      if (opened === undefined) {
-        // **A row with no driver name is settled here, not left behind.**
-        //
-        // This used to return without calling either recorder, which left the
-        // row at `closing` — the state meaning "the tool was asked and has not
-        // answered" — with `close_attempts` at zero, forever. Nothing later
-        // could reach it: the vanished-page path reads only tabs of *active*
-        // leases, and this lease has ended. That is a leak with the same
-        // fingerprint as the one `recordTabClosed` was written to fix, and it
-        // survived that fix because it never reaches the recorders at all.
-        //
-        // ── Which `undefined` this actually is ────────────────────────────
-        //
-        // `resolveDriverTab` answers `undefined` for two different stores: a
-        // row whose `driver_tab_id` is null, and **no row at all**. Only the
-        // second can arrive here, and the schema is what decides that:
-        // `step-004-tab-never-opened.ts` CHECKs that a live row must say
-        // whether it has a driver name —
-        //
-        //   state NOT IN ('opening','open','closing')
-        //   OR (state = 'opening') = (driver_tab_id IS NULL)
-        //
-        // — so `closing` with a null name cannot exist, and `closing` is
-        // exactly what `updateSweptTabs` selects the rows handed here. The
-        // null-name case belongs to `opening`, which that function settles
-        // straight to `closed` without ever passing through `closing`.
-        //
-        // So this branch means the row is gone: deleted, or never written.
-        // There is no page to ask about and nothing to wait for either way.
-        //
-        // Settled to `closed` rather than recorded as a failure because
-        // `close_failed = 1` means a browser said the page is still there,
-        // and no browser said anything here. The UPDATE is a no-op when the
-        // row is genuinely absent, which is the common case and is harmless
-        // — it is written so that a row present but unresolvable for any
-        // other reason is still settled rather than left waiting forever.
-        settleUnopenedTab(store.db, tab.tabId, new Date().toISOString());
-        await drainStrandedTabs(tab.browserId, session);
-        return;
-      }
-      // **The answer is written down either way.** `closing` means "the tool
-      // was asked and has not answered", so a close that returns and is never
-      // recorded leaves a row saying that forever — which is what happened,
-      // 22 rows deep, until a person noticed his browser had filled with
-      // pages no lease owned.
-      //
-      // A failure is recorded rather than thrown: §2.4b's "a leaked tab is
-      // not a leaked lease" means the capacity is already back, and failing
-      // the release over the page would fail a call that did its job.
-      //
-      // ── Recorded closed only on `closed`, and why that is the whole fix ──
-      //
-      // The driver used to answer `Promise<void>`, so "I ended the page" and
-      // "I could not find it" arrived here identically and this wrote
-      // `state='closed', close_failed=0` for both. That is the defect, and its
-      // worst property is that it **hid itself**: `doctor` counts rows
-      // stranded at `closing` and `status` selects `close_failed = 1`, so a
-      // row that went straight to `closed` is invisible to every instrument
-      // built to find leaked pages. The store read twelve clean closes while
-      // three released pages sat open on a person's screen.
-      //
-      // So the outcome decides the row. `not_found` and `refused` are both
-      // recorded as a close that did not happen — not because either is an
-      // error, but because neither is evidence that a page is gone, and
-      // `close_failed = 1` is the flag that makes a row *visible* to the
-      // operator tooling. **A row that overstates its knowledge is worse than
-      // one that admits a page may still be open**: the second gets looked at.
-      //
-      // `refused` in practice means the keeper, which no lease should ever
-      // name; if one does, that is exactly the anomaly worth surfacing rather
-      // than recording as a tidy success.
-      try {
-        const outcome = await session.closeTab({ browser: tab.browserId, driverTabId: opened });
-        if (outcome === 'closed') {
-          recordTabClosed(store.db, tab.tabId, new Date().toISOString());
-        } else {
-          recordTabCloseFailed(store.db, tab.tabId, new Date().toISOString());
-        }
-      } catch {
-        recordTabCloseFailed(store.db, tab.tabId, new Date().toISOString());
-      }
-      await drainStrandedTabs(tab.browserId, session);
-    },
+    closeTab,
   });
 
   let closed = false;
@@ -345,6 +353,15 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     store,
     environment,
     session: browsers.session,
+    holds: browsers.holds,
+    detach: browsers.detach,
+    hasClaim: (browser) =>
+      store.db
+        .prepare<[string], { one: number }>(
+          "SELECT 1 AS one FROM claims WHERE browser_id = ? AND state IN ('queued', 'active') LIMIT 1",
+        )
+        .get(browser) !== undefined,
+    sweep: () => sweepLapsed({ store, adapter: options.adapter, closeTab }),
     close: () => {
       if (closed) {
         return;

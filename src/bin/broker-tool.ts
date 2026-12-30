@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { readVersion, serviceUnavailable } from '../cli/index.ts';
 import { browserChoiceGuidance } from '../config/browser-names.ts';
+import { readEnvironment } from '../config/environment.ts';
 import { BrokerError } from '../errors.ts';
+import { ACT_SITES_VARIABLE, hostAddress } from '../host/address.ts';
+import { connectHost, forwardSession, startHost } from '../host/forward.ts';
 import { createRuntime } from '../service/runtime.ts';
 import { linesFrom, serveSession } from '../tool/session.ts';
 
@@ -43,6 +46,40 @@ import { linesFrom, serveSession } from '../tool/session.ts';
  * carry the startup rule, this build's version and the way out, because the
  * error stream is usually not read by anyone.
  */
+
+const shared = await sharedHost();
+if (shared !== undefined) {
+  await forwardSession({
+    input: process.stdin,
+    write: (line) => process.stdout.write(`${line}\n`),
+    connect: shared.connect,
+    first: shared.first,
+    actSites: process.env[ACT_SITES_VARIABLE],
+  });
+  process.exit(0);
+}
+
+/**
+ * The shared process, when configured and reachable. Anything else, a bad
+ * configuration included, is served from here, which says what is wrong.
+ */
+async function sharedHost() {
+  try {
+    const environment = readEnvironment();
+    if (environment.sharedProcess !== true) return undefined;
+    const address = hostAddress(process.env, environment.databasePath);
+    const connect = () =>
+      connectHost(address, () => startHost(environment.sharedHostStart));
+    const first = await connect();
+    if (first === undefined) {
+      process.stderr.write('the shared process could not be reached; serving from this one\n');
+      return undefined;
+    }
+    return { connect, first };
+  } catch {
+    return undefined;
+  }
+}
 
 let runtime;
 let startupRefusal: { rule: string; message: string; version: string } | undefined;
