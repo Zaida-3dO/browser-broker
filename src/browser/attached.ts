@@ -938,6 +938,13 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #needsRead = new WeakSet<Page>();
 
   /**
+   * Pages whose debugging session ended. The library closes such a page a
+   * moment after the tab is reported detached, and lists it until then: paired
+   * with a tab that has been taken back, it would stand in for the new page.
+   */
+  readonly #gone = new WeakSet<Page>();
+
+  /**
    * Pages that were paired with a tab by position alone. Two such pairings
    * can be swapped, and references restart in every tab, so the debugger is
    * not pointed at them: only a pairing that is a fact gets that read.
@@ -1036,8 +1043,10 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#bridge.on('debuggerDetached', ({ tabId, reason }) => {
       this.#detached.set(tabId, reason);
       const handle = handleFor(tabId);
+      this.#reattached.delete(tabId);
       const page = this.#pages.get(handle);
       if (page !== undefined) {
+        this.#gone.add(page);
         this.#pages.delete(handle);
         this.#identified.delete(page);
       }
@@ -1145,6 +1154,7 @@ export class AttachedBrowserSession implements BrowserSession {
       return 'refused';
     }
 
+    await this.#awaitReturn(tab);
     const held = this.#pages.get(tab.driverTabId);
     if (held !== undefined && !held.isClosed()) {
       this.#pages.delete(tab.driverTabId);
@@ -1183,6 +1193,7 @@ export class AttachedBrowserSession implements BrowserSession {
   ): Promise<NavigationResult> {
     this.#refuseSecrets(secrets);
     this.#requireOurs(tab);
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     // Bumped **before** the goto: the repeat guard's "did the page move
     // since that act" question is answered against this counter, and a
@@ -1295,6 +1306,7 @@ export class AttachedBrowserSession implements BrowserSession {
 
     this.#requireOurs(tab);
 
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     if (this.#needsRead.has(page) && this.#refsOf(request).length > 0) {
       throw new AttachedError(
@@ -2171,6 +2183,7 @@ export class AttachedBrowserSession implements BrowserSession {
   ): Promise<readonly ArtifactResult[]> {
     this.#refuseSecrets(options?.secrets);
     this.#requireOurs(tab);
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const results: ArtifactResult[] = [];
     for (const artifact of artifacts) {
@@ -2216,6 +2229,7 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   async cookies(tab: TabHandle): Promise<readonly CookieSummary[]> {
     this.#requireOurs(tab);
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const jar = await this.#context.cookies(page.url());
     return jar.map((cookie) => ({
@@ -2259,6 +2273,7 @@ export class AttachedBrowserSession implements BrowserSession {
     context?: AttachedActContext,
   ): Promise<EvaluationResult> {
     this.#requireOurs(tab);
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const host = hostOf(page.url());
     const actSites = this.#actSites();
@@ -2362,6 +2377,7 @@ export class AttachedBrowserSession implements BrowserSession {
     }
     this.#requireOurs(tab);
 
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const image =
       request.selector === undefined
@@ -2411,6 +2427,7 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   async download(tab: TabHandle, request: DownloadRequest): Promise<DownloadResult> {
     this.#requireOurs(tab);
+    await this.#awaitReturn(tab);
     const page = this.#page(tab);
 
     const decision = decideDownload({
@@ -2575,6 +2592,21 @@ export class AttachedBrowserSession implements BrowserSession {
   }
 
   /**
+   * The extension reports a tab taken back before the library has made its new
+   * page. A verb in that moment waits for the page rather than being told the
+   * tab has closed.
+   */
+  async #awaitReturn(tab: TabHandle): Promise<void> {
+    const tabId = tabIdOf(tab.driverTabId);
+    if (tabId === undefined || !this.#reattached.has(tabId)) return;
+    const deadline = Date.now() + MIRROR_SETTLE_MS;
+    while (this.#reattached.has(tabId) && this.#bridge.isOurs(tabId) && Date.now() < deadline) {
+      this.#pairAll();
+      if (this.#reattached.has(tabId)) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /**
    * Bind every page the bridge reports to a page Playwright reports.
    *
    * ── Why pairing exists at all, and exactly what it promises ─────────────
@@ -2606,7 +2638,9 @@ export class AttachedBrowserSession implements BrowserSession {
     for (const tab of this.#bridge.tabs()) {
       if (tab.id !== undefined) this.#seenTabs.add(tab.id);
     }
-    const pages = this.#context.pages().filter((page) => !page.isClosed());
+    const pages = this.#context
+      .pages()
+      .filter((page) => !page.isClosed() && !this.#gone.has(page));
     const unbound = pages.filter((page) => this.#identified.get(page) === undefined);
     if (unbound.length === 0) return;
 

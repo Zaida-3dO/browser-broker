@@ -2474,7 +2474,12 @@ test('a tab the browser closed the target of is taken back by the extension: it 
     });
     ext.sendEvent('chrome.tabs.onCreated', [{ id: tabId, url: 'https://example.com/' }]);
     await back;
+    // Asked at once, before the library has made the new page: the verb waits
+    // for that page rather than using the closing one or reporting the tab gone.
     await session.read(tab, ['console']);
+    // Long enough for the closing page to be gone, so what is judged below is
+    // the new one.
+    await new Promise((resolve) => setTimeout(resolve, 150));
 
     // The new page numbers its elements afresh: an old reference is refused
     // outright until the agent has read the page again.
