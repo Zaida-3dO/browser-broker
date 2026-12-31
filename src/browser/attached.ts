@@ -93,7 +93,11 @@ import type { AttachedBridge } from '../attach/session.ts';
 import { openConnectPage } from '../attach/connect-launcher.ts';
 import type { ConnectPageRequest } from '../attach/connect-launcher.ts';
 import { AttachedError } from '../attach/errors.ts';
+import { BrokerError } from '../errors.ts';
+import { scrubberFor } from '../secrets/scrub.ts';
 import { looksLikeSentinel } from '../secrets/sentinel.ts';
+import { runSignIn, type SignInOutcome, type SignInTimings } from './signin-flow.ts';
+import { signInInPage, type SignInCommand } from './signin-page.ts';
 import {
   annotateRefless,
   downloadInPage,
@@ -135,6 +139,27 @@ import {
 import { readPngDimensions, renderNetworkLog, type NetworkEntry } from './render.ts';
 
 export { SECRET_FIELD_SELECTOR, hostOf };
+
+/** How long one look at a page holding a saved login may take before the read is refused. */
+const SECRET_LOOK_MS = 5_000;
+
+/** A login as the saved-login step is handed it. */
+export interface SavedLoginValue {
+  /** The name it is recorded under, as a secret's name. */
+  readonly label: string;
+  readonly username: string;
+  readonly password: string;
+  readonly origins: readonly string[];
+}
+
+/** What one saved-login step came to. */
+export interface SavedLoginAnswer {
+  readonly outcome: SignInOutcome;
+  /** Where the tab is, without query or fragment; absent when the tab was closed. */
+  readonly url?: string;
+  /** Set when the password could not be cleared from the page and the tab was closed. */
+  readonly tabClosed?: true;
+}
 
 /** The path of a page address: no query and no fragment, which can carry tokens. */
 function pathOf(url: string): string {
@@ -547,6 +572,13 @@ export interface AttachedSessionOptions {
   readonly evaluateProbe?: (expression: string) => Promise<unknown>;
   /** How long an approved expression may run, in milliseconds; defaults to {@link EVALUATE_RUN_MS}. */
   readonly evaluateMs?: number;
+  /**
+   * What removes a saved login's password from this session's outputs;
+   * {@link scrubberFor} unless a test replaces it to show the leak it stops.
+   */
+  readonly scrubber?: (values: readonly string[]) => (text: string) => string;
+  /** The waits of the saved-login step, over its defaults. */
+  readonly signInTimings?: SignInTimings;
 }
 
 /**
@@ -758,6 +790,8 @@ export async function attachOverBridge(
       ...(options.snapshotRender === undefined ? {} : { snapshotRender: options.snapshotRender }),
       ...(options.evaluateProbe === undefined ? {} : { evaluateProbe: options.evaluateProbe }),
       ...(options.evaluateMs === undefined ? {} : { evaluateMs: options.evaluateMs }),
+      ...(options.scrubber === undefined ? {} : { scrubber: options.scrubber }),
+      ...(options.signInTimings === undefined ? {} : { signInTimings: options.signInTimings }),
     });
   } catch (error) {
     // Whatever failed, the port must not outlive the refusal: the bridge is
@@ -992,6 +1026,16 @@ export class AttachedBrowserSession implements BrowserSession {
   readonly #outputDirectory: string;
   #artifactsWritten = 0;
 
+  /**
+   * The passwords of saved logins typed in this session, per tab and name.
+   * Held only in memory, only while the tab is open. **Every output is scrubbed
+   * of all of them**, whichever tab it came from: two tabs paired by position
+   * can be swapped.
+   */
+  readonly #held = new Map<string, Map<string, string>>();
+  readonly #scrubberFor: (values: readonly string[]) => (text: string) => string;
+  readonly #signInTimings: SignInTimings | undefined;
+
   constructor(options: {
     browser: BrowserId;
     bridge: AttachedBridge;
@@ -1010,6 +1054,8 @@ export class AttachedBrowserSession implements BrowserSession {
     snapshotRender?: (page: Page) => Promise<string>;
     evaluateProbe?: (expression: string) => Promise<unknown>;
     evaluateMs?: number;
+    scrubber?: (values: readonly string[]) => (text: string) => string;
+    signInTimings?: SignInTimings;
   }) {
     this.#browser = options.browser;
     this.#bridge = options.bridge;
@@ -1028,6 +1074,8 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#snapshotRender = options.snapshotRender;
     this.#evaluateProbe = options.evaluateProbe;
     this.#evaluateMs = options.evaluateMs ?? EVALUATE_RUN_MS;
+    this.#scrubberFor = options.scrubber ?? scrubberFor;
+    this.#signInTimings = options.signInTimings;
     // The same eager-name, lazy-create arrangement as `real.ts`, for the same
     // measured reason: an unwired session that never writes must not leave an
     // empty directory behind, and this module still does not know where the
@@ -1150,6 +1198,13 @@ export class AttachedBrowserSession implements BrowserSession {
    * not a lookup's.
    */
   async closeTab(tab: TabHandle): Promise<TabCloseOutcome> {
+    const outcome = await this.#closeTabNow(tab);
+    // The page is gone, and a saved login's password goes with it.
+    if (outcome !== 'refused') this.#held.delete(tab.driverTabId);
+    return outcome;
+  }
+
+  async #closeTabNow(tab: TabHandle): Promise<TabCloseOutcome> {
     if (!this.#ownsTab(tab)) {
       return 'refused';
     }
@@ -1185,13 +1240,22 @@ export class AttachedBrowserSession implements BrowserSession {
    * that closes on the navigation response itself, and the page verbs' own
    * bounded waits do the settling.
    */
-  async navigate(
+  navigate(
     tab: TabHandle,
     url: string,
     waitMs?: number,
     secrets?: SecretScope,
   ): Promise<NavigationResult> {
-    this.#refuseSecrets(secrets);
+    return this.#guarded(() => this.#navigateNow(tab, url, waitMs, secrets));
+  }
+
+  async #navigateNow(
+    tab: TabHandle,
+    url: string,
+    waitMs: number | undefined,
+    secrets: SecretScope | undefined,
+  ): Promise<NavigationResult> {
+    this.#admitSecrets(tab, secrets);
     this.#requireOurs(tab);
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
@@ -1217,9 +1281,10 @@ export class AttachedBrowserSession implements BrowserSession {
     // Committed is not drawn: a read taken right now is inside the settle
     // window ({@link SETTLE_WINDOW_MS}).
     this.#disturbedAt = Date.now();
+    const title = await page.title();
     return {
-      url: page.url(),
-      title: await page.title(),
+      url: this.#scrub(page.url()),
+      title: this.#scrub(title),
       status: response?.status() ?? null,
     };
   }
@@ -1265,13 +1330,22 @@ export class AttachedBrowserSession implements BrowserSession {
    * owner-grant seam. Every other caller, and every view-moving verb, leaves
    * it absent and the seam stays unengaged.
    */
-  async act(
+  act(
     tab: TabHandle,
     request: ActionRequest,
     secrets?: SecretScope,
     context?: AttachedActContext,
   ): Promise<ArtifactResult> {
-    this.#refuseSecrets(secrets);
+    return this.#guarded(() => this.#actNow(tab, request, secrets, context));
+  }
+
+  async #actNow(
+    tab: TabHandle,
+    request: ActionRequest,
+    secrets: SecretScope | undefined,
+    context: AttachedActContext | undefined,
+  ): Promise<ArtifactResult> {
+    this.#admitSecrets(tab, secrets);
     if ('value' in request && looksLikeSentinel(request.value)) {
       throw new AttachedError(
         'attached.no_secrets',
@@ -1583,12 +1657,13 @@ export class AttachedBrowserSession implements BrowserSession {
     // the gate only ever sees "asked" or "approved" and never the id.
     const approvable =
       context !== undefined && APPROVABLE_VERBS.includes(request.action) && refs.length <= 1;
-    const pagePath = pathOf(page.url());
+    const address = this.#scrub(page.url());
+    const pagePath = pathOf(address);
     const step: StepIdentity = {
       lease: context?.leaseKey ?? '',
       host,
       path: pagePath,
-      address: page.url(),
+      address,
       verb: request.action,
       ref: refs[0] ?? '',
       name: boundTarget?.accessibleName ?? '',
@@ -1876,14 +1951,33 @@ export class AttachedBrowserSession implements BrowserSession {
       // a field it cannot see, and the caller turns the throw into a
       // refusal.
       if (answer === null) throw new Error(`the element read could not describe "${ref}"`);
-      return answer;
+      return this.#cleanFacts(answer);
     }
-    return await readControlFacts(
-      await this.#locate(page, ref),
-      snapshot,
-      ref,
-      this.#debuggerFor(page),
+    return this.#cleanFacts(
+      await readControlFacts(await this.#locate(page, ref), snapshot, ref, this.#debuggerFor(page)),
     );
+  }
+
+  /** A control's names as the page gave them, with any held password taken out. */
+  #cleanFacts(facts: ActTarget): ActTarget {
+    if (this.#held.size === 0) return facts;
+    const clean = (value: string): string => this.#scrub(value);
+    return {
+      ...facts,
+      ...(facts.accessibleName === undefined
+        ? {}
+        : { accessibleName: clean(facts.accessibleName) }),
+      ...(facts.names === undefined ? {} : { names: facts.names.map(clean) }),
+      ...(facts.attrNames === undefined ? {} : { attrNames: facts.attrNames.map(clean) }),
+      ...(facts.options === undefined
+        ? {}
+        : {
+            options: facts.options.map((option) => ({
+              value: clean(option.value),
+              label: clean(option.label),
+            })),
+          }),
+    };
   }
 
   /**
@@ -1918,7 +2012,8 @@ export class AttachedBrowserSession implements BrowserSession {
       }
     }
     try {
-      return await readFocusedControl(page, this.#debuggerFor(page));
+      const facts = await readFocusedControl(page, this.#debuggerFor(page));
+      return facts === null ? null : this.#cleanFacts(facts);
     } catch {
       return null;
     }
@@ -2176,12 +2271,20 @@ export class AttachedBrowserSession implements BrowserSession {
    * could bring one refuses its scope at the door, so there is no received
    * history to scrub and no branch a reader has to trust.
    */
-  async read(
+  read(
     tab: TabHandle,
     artifacts: readonly ReadArtifact[],
     options?: ReadOptions,
   ): Promise<readonly ArtifactResult[]> {
-    this.#refuseSecrets(options?.secrets);
+    return this.#guarded(() => this.#readNow(tab, artifacts, options));
+  }
+
+  async #readNow(
+    tab: TabHandle,
+    artifacts: readonly ReadArtifact[],
+    options: ReadOptions | undefined,
+  ): Promise<readonly ArtifactResult[]> {
+    this.#admitSecrets(tab, options?.secrets);
     this.#requireOurs(tab);
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
@@ -2227,15 +2330,19 @@ export class AttachedBrowserSession implements BrowserSession {
    * every driver. A cookie *read* is a read; the value field does not exist
    * here for a reader to wonder about.
    */
-  async cookies(tab: TabHandle): Promise<readonly CookieSummary[]> {
+  cookies(tab: TabHandle): Promise<readonly CookieSummary[]> {
+    return this.#guarded(() => this.#cookiesNow(tab));
+  }
+
+  async #cookiesNow(tab: TabHandle): Promise<readonly CookieSummary[]> {
     this.#requireOurs(tab);
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const jar = await this.#context.cookies(page.url());
     return jar.map((cookie) => ({
-      name: cookie.name,
-      domain: cookie.domain,
-      path: cookie.path,
+      name: this.#scrub(cookie.name),
+      domain: this.#scrub(cookie.domain),
+      path: this.#scrub(cookie.path),
       expires: cookie.expires < 0 ? null : new Date(cookie.expires * 1000).toISOString(),
       httpOnly: cookie.httpOnly,
       secure: cookie.secure,
@@ -2267,12 +2374,29 @@ export class AttachedBrowserSession implements BrowserSession {
    * same caller-side half the acting verbs take; absent, the seam is
    * unengaged and the answer is `attached.needs_owner`.
    */
-  async evaluate(
+  evaluate(
     tab: TabHandle,
     expression: string,
     context?: AttachedActContext,
   ): Promise<EvaluationResult> {
+    return this.#guarded(() => this.#evaluateNow(tab, expression, context));
+  }
+
+  async #evaluateNow(
+    tab: TabHandle,
+    expression: string,
+    context: AttachedActContext | undefined,
+  ): Promise<EvaluationResult> {
     this.#requireOurs(tab);
+    // Whichever tab it names: a result is the one output whose shape the caller
+    // chooses, so no scrubbing of it is complete.
+    if (this.#held.size > 0) {
+      this.#logEvaluation(tab, context, '', 'evaluate.secret_tab');
+      throw new AttachedError(
+        'evaluate.secret_tab',
+        'A saved login has been typed in this browser, so no expression runs in it while that tab is open. Read the page with browser_read instead.',
+      );
+    }
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const host = hostOf(page.url());
@@ -2361,8 +2485,12 @@ export class AttachedBrowserSession implements BrowserSession {
    * *received* one, which the typed-verb refusals make unreachable; the
    *   scope at the door is the reachable half, and it is refused.
    */
-  async capture(tab: TabHandle, request: CaptureRequest): Promise<RawCapture> {
-    this.#refuseSecrets(request.secrets);
+  capture(tab: TabHandle, request: CaptureRequest): Promise<RawCapture> {
+    return this.#guarded(() => this.#captureNow(tab, request));
+  }
+
+  async #captureNow(tab: TabHandle, request: CaptureRequest): Promise<RawCapture> {
+    this.#admitSecrets(tab, request.secrets);
     if (request.fullPage) {
       throw new AttachedError(
         'attached.no_full_page',
@@ -2379,10 +2507,14 @@ export class AttachedBrowserSession implements BrowserSession {
 
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
+    // Asked before the caller's selector is resolved, which could otherwise be
+    // used to ask the page what it shows, and again once the picture is taken.
+    await this.#refuseIfShown(page);
     const image =
       request.selector === undefined
         ? await page.screenshot({ type: 'png' })
         : await page.locator(request.selector).screenshot({ type: 'png' });
+    await this.#refuseIfShown(page);
 
     const produced = readPngDimensions(image);
     const measured = await page.evaluate(() => {
@@ -2402,7 +2534,7 @@ export class AttachedBrowserSession implements BrowserSession {
       width: produced?.width ?? measured.scrollWidth,
       height: produced?.height ?? measured.scrollHeight,
       viewportWidth: measured.viewportWidth,
-      url: page.url(),
+      url: this.#scrub(page.url()),
     };
   }
 
@@ -2425,8 +2557,18 @@ export class AttachedBrowserSession implements BrowserSession {
    * host the bytes actually arrived on — a redirect that leaves the list
    * refuses there, before anything can be saved.
    */
-  async download(tab: TabHandle, request: DownloadRequest): Promise<DownloadResult> {
+  download(tab: TabHandle, request: DownloadRequest): Promise<DownloadResult> {
+    return this.#guarded(() => this.#downloadNow(tab, request));
+  }
+
+  async #downloadNow(tab: TabHandle, request: DownloadRequest): Promise<DownloadResult> {
     this.#requireOurs(tab);
+    if (this.#held.size > 0) {
+      throw new AttachedError(
+        'download.secret_tab',
+        'A saved login has been typed in this browser, so no file is fetched while that tab is open: the bytes of a file cannot be scrubbed. Release the lease and claim again to download.',
+      );
+    }
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
 
@@ -2536,12 +2678,144 @@ export class AttachedBrowserSession implements BrowserSession {
     );
   }
 
-  #refuseSecrets(secrets: SecretScope | undefined): void {
+  /**
+   * The one secret scope this session accepts: names of saved logins it holds
+   * for this very tab, which it scrubs itself. A tab marked as having received
+   * one whose value is no longer held is refused rather than read unscrubbed.
+   */
+  #admitSecrets(tab: TabHandle, secrets: SecretScope | undefined): void {
     if (secrets === undefined) return;
+    const held = this.#held.get(tab.driverTabId);
+    if (held !== undefined && secrets.received.every((name) => held.has(name))) return;
     throw new AttachedError(
       'attached.no_secrets',
-      'A secret scope reached an attached browser. Secrets are typed into fields and scrubbed from what a tab returns, and both halves belong to a browser this service writes to — which this one never is. The scope was never resolved.',
+      'A secret scope reached an attached browser. Secrets are typed into fields and scrubbed from what a tab returns, and both halves belong to a browser this service writes to — which this one never is. The scope was never resolved. A tab that was given a saved login whose value is no longer held is not read at all: release the lease and claim again.',
     );
+  }
+
+  // ── The saved login (§3.8b) ──────────────────────────────────────────────
+
+  /**
+   * Sign in on this tab with a saved login. The order, the refusals and the
+   * outcomes are `signin-flow.ts`'s; what is this session's is the tab, the
+   * line into it, the act list, and holding the password so that nothing this
+   * session returns carries it.
+   */
+  signInSaved(
+    tab: TabHandle,
+    login: SavedLoginValue,
+    onTyping: (origin: string) => void,
+  ): Promise<SavedLoginAnswer> {
+    return this.#guarded(async () => {
+      this.#requireOurs(tab);
+      await this.#awaitReturn(tab);
+      const page = this.#page(tab);
+      const line = this.#debuggerFor(page);
+      if (line === undefined) {
+        throw new AttachedError(
+          'signin.saved_login_form',
+          "The saved login was not used: this tab cannot be reached outside the page's own script world. Navigate a fresh tab to the sign-in page and try again.",
+        );
+      }
+      const result = await runSignIn(
+        { url: () => page.url(), run: (command, fn) => evaluateViaDebugger(line, fn, command) },
+        {
+          username: login.username,
+          password: login.password,
+          origins: login.origins,
+          hostListed: (siteHost) =>
+            decide({
+              siteHost,
+              verb: 'click',
+              stage: 'fence',
+              pageHasSecretField: false,
+              actSites: this.#actSites(),
+            }).decision === 'allow',
+          typing: (origin) => {
+            const held = this.#held.get(tab.driverTabId) ?? new Map<string, string>();
+            held.set(login.label, login.password);
+            this.#held.set(tab.driverTabId, held);
+            onTyping(origin);
+          },
+          closeTab: async () => {
+            await this.closeTab(tab);
+          },
+          ...(this.#signInTimings === undefined ? {} : { timings: this.#signInTimings }),
+        },
+      );
+      this.#disturbedAt = Date.now();
+      if (result.tabClosed) return { outcome: result.outcome, tabClosed: true };
+      const at = new URL(page.url());
+      return { outcome: result.outcome, url: this.#scrub(`${at.origin}${at.pathname}`) };
+    });
+  }
+
+  #heldValues(): string[] {
+    return [...this.#held.values()].flatMap((byName) => [...byName.values()]);
+  }
+
+  #scrub(text: string): string {
+    return this.#held.size === 0 ? text : this.#scrubberFor(this.#heldValues())(text);
+  }
+
+  /** No error leaves this session with a held password in it. */
+  async #guarded<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (this.#held.size === 0) throw error;
+      const message = this.#scrub(error instanceof Error ? error.message : String(error));
+      throw error instanceof BrokerError
+        ? new AttachedError(error.rule, message)
+        : new Error(message);
+    }
+  }
+
+  /** One look at a page that may hold a saved login, outside the page's own world, or a refusal. */
+  async #look(page: Page, command: SignInCommand): Promise<unknown> {
+    const line = this.#debuggerFor(page);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (line === undefined) throw new Error('no line');
+      const looking = evaluateViaDebugger(line, signInInPage, command);
+      looking.catch(() => undefined);
+      return await Promise.race([
+        looking,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('late')), SECRET_LOOK_MS);
+        }),
+      ]);
+    } catch {
+      throw new AttachedError(
+        'capture.secret_shown',
+        'A saved login has been typed in this browser and this page could not be checked for it, so nothing was read or captured from it. Try again once the page has settled.',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #refuseIfShown(page: Page): Promise<void> {
+    if (this.#held.size === 0) return;
+    if ((await this.#look(page, { op: 'shown', values: this.#heldValues() })) === false) return;
+    throw new AttachedError(
+      'capture.secret_shown',
+      'This page shows a saved password, and an attached page is not painted over, so no picture of it is taken. Read the page with browser_read, or capture it once it has moved on.',
+    );
+  }
+
+  /**
+   * A rendered page with every held password taken out — before anything
+   * filters it, so a `find` cannot be used to guess at one — and, while one is
+   * held, whatever else the page's password fields hold.
+   */
+  async #cleanRender(page: Page, rendered: string): Promise<string> {
+    if (this.#held.size === 0) return rendered;
+    const fields = (await this.#look(page, { op: 'passwordValues' })) as string[];
+    return this.#scrubberFor([
+      ...this.#heldValues(),
+      ...fields.filter((value) => value.length >= 3),
+    ])(rendered);
   }
 
   // ── Resolution ──────────────────────────────────────────────────────────
@@ -2852,12 +3126,14 @@ export class AttachedBrowserSession implements BrowserSession {
   async #writeSnapshot(tab: TabHandle, page: Page, find?: SnapshotFilter): Promise<ArtifactResult> {
     const disturbed = Date.now() - this.#disturbedAt < SETTLE_WINDOW_MS;
     let snapshot = disturbed ? await this.#renderSettled(page) : await this.#render(page);
-    let narrowed = find === undefined ? snapshot : filterSnapshot(snapshot, find);
+    let clean = await this.#cleanRender(page, snapshot);
+    let narrowed = find === undefined ? clean : filterSnapshot(clean, find);
     if (find !== undefined && disturbed && isNoMatchSnapshot(narrowed)) {
       // A pause first: a retake straight after the settled renders sees what they saw.
       await new Promise((resolve) => setTimeout(resolve, SETTLE_RENDER_GAP_MS));
       snapshot = await this.#render(page);
-      narrowed = filterSnapshot(snapshot, find);
+      clean = await this.#cleanRender(page, snapshot);
+      narrowed = filterSnapshot(clean, find);
     }
     this.#needsRead.delete(page);
     return this.#write(tab, 'snapshot', page.url(), annotateRefless(narrowed));
@@ -2901,8 +3177,9 @@ export class AttachedBrowserSession implements BrowserSession {
   /** One artefact into this session's output directory — `real.ts`'s naming, for the same reasons. */
   #write(tab: TabHandle, artifact: ReadArtifact, url: string, contents: string): ArtifactResult {
     fs.mkdirSync(this.#outputDirectory, { recursive: true });
+    const text = this.#scrub(contents);
     const fileName = [
-      slugFromUrl(url),
+      slugFromUrl(this.#scrub(url)),
       artifact,
       stampFromInstant(new Date()),
       tab.driverTabId,
@@ -2911,8 +3188,8 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#artifactsWritten += 1;
 
     const destination = path.join(this.#outputDirectory, `${fileName}.txt`);
-    const bytes = Buffer.byteLength(contents, 'utf8');
-    fs.writeFileSync(destination, contents, 'utf8');
+    const bytes = Buffer.byteLength(text, 'utf8');
+    fs.writeFileSync(destination, text, 'utf8');
     return { artifact, path: destination, bytes, truncated: false };
   }
 
