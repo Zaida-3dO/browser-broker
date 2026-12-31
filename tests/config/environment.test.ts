@@ -181,9 +181,10 @@ test('every variable this build declares is the set below, and no other', () => 
     // refusals are tested in `browsers.test.ts`; the act-site list's shape
     // refusals below.
     'BROKER_ATTACHED_ACT_SITES',
-    // The one file read while the service runs — a list of hosts, added to
-    // the variable above. Only its path is read here (`act-sites.test.ts`
-    // owns the file's behaviour).
+    // The files read while the service runs — lists of hosts, added to
+    // the variable above. Only their paths are read here (`act-sites.test.ts`
+    // owns their behaviour).
+    'BROKER_ATTACHED_ACT_SITES_EXTRA_FILE',
     'BROKER_ATTACHED_ACT_SITES_FILE',
     'BROKER_ATTACHED_BROWSERS',
     'BROKER_ATTACHED_EXTENSION_ID',

@@ -632,6 +632,15 @@ const DECLARATIONS = [
   },
   {
     /**
+     * A second file of act-site hosts, read on the same terms as the one
+     * above and added to it: for a program that keeps its own list, so it
+     * never rewrites the operator's.
+     */
+    key: 'BROKER_ATTACHED_ACT_SITES_EXTRA_FILE',
+    kind: 'optional-path',
+  },
+  {
+    /**
      * The signing secret for owner grants (§3.5's consequential-step seam).
      *
      * The operator side mints a one-time token for one exact step
@@ -977,6 +986,8 @@ export interface Environment extends BrowserNaming {
    * environment by hand and names no file reads as unset.
    */
   readonly attachedActSitesFile?: string;
+  /** `BROKER_ATTACHED_ACT_SITES_EXTRA_FILE`: a second such file, added to the first. */
+  readonly attachedActSitesExtraFile?: string;
   /**
    * The owner-grant signing secret, or `undefined` when unset — unset means
    * the grant seam is **inert**: a grant-bearing call is refused exactly as
@@ -1786,6 +1797,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
   const attachedToken = getOptionalToken('BROKER_ATTACHED_TOKEN');
   const attachedActSites = getList('BROKER_ATTACHED_ACT_SITES');
   const attachedActSitesFile = getOptional('BROKER_ATTACHED_ACT_SITES_FILE');
+  const attachedActSitesExtraFile = getOptional('BROKER_ATTACHED_ACT_SITES_EXTRA_FILE');
   const ownerGrantSecret = getOptionalToken('BROKER_OWNER_GRANT_SECRET');
 
   // **The extension id is checked here, not at connect.** It has a shape,
@@ -1999,6 +2011,7 @@ export function readEnvironment(options: ReadEnvironmentOptions = {}): Environme
     attachedToken,
     attachedActSites,
     ...(attachedActSitesFile === undefined ? {} : { attachedActSitesFile }),
+    ...(attachedActSitesExtraFile === undefined ? {} : { attachedActSitesExtraFile }),
     ownerGrantSecret,
     browserPaths,
   };

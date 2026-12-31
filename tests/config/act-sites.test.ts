@@ -259,6 +259,24 @@ test('actSiteSourceOf is one source per environment, built from its floor and it
   sites.write('example.net\n');
   assert.deepEqual(source(), ['example.com', 'example.net']);
 
+  // The second file is added on its own terms: a bad line in it drops it alone.
+  const extra = scratch();
+  const both = readEnvironment({
+    env: {
+      BROKER_ATTACHED_ACT_SITES: 'example.com',
+      BROKER_ATTACHED_ACT_SITES_FILE: sites.file,
+      BROKER_ATTACHED_ACT_SITES_EXTRA_FILE: extra.file,
+    },
+    homedir: () => os.tmpdir(),
+    platform: 'linux',
+  });
+  const added = actSiteSourceOf(both, () => undefined);
+  assert.deepEqual(added(), ['example.com', 'example.net'], 'no file yet');
+  extra.write('example.org\nEXAMPLE.com\n');
+  assert.deepEqual(added(), ['example.com', 'example.net', 'example.org']);
+  extra.write('read.example.org\nhttps://example.com/\n');
+  assert.deepEqual(added(), ['example.com', 'example.net']);
+
   const bare = readEnvironment({ env: {}, homedir: () => os.tmpdir(), platform: 'linux' });
   assert.deepEqual(actSiteSourceOf(bare)(), []);
 });

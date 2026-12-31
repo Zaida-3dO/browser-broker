@@ -12,8 +12,9 @@ import type { Environment } from './environment.ts';
  * The fence is a list of hosts an attached browser may be acted on, and every
  * door that enforces it — the service's, the session's, the download's —
  * asks this function for the list at the moment it decides. The answer is the
- * startup floor (`BROKER_ATTACHED_ACT_SITES`) **plus** whatever the file named
- * by `BROKER_ATTACHED_ACT_SITES_FILE` holds right now, so an operator's edit
+ * startup floor (`BROKER_ATTACHED_ACT_SITES`) **plus** whatever the files named
+ * by `BROKER_ATTACHED_ACT_SITES_FILE` and
+ * `BROKER_ATTACHED_ACT_SITES_EXTRA_FILE` hold right now (each judged alone), so an operator's edit
  * reaches the next claim or act with no restart and no tool an agent could
  * call (`DECISIONS.md` §13q).
  *
@@ -37,7 +38,7 @@ import type { Environment } from './environment.ts';
  *
  * ── What it costs ───────────────────────────────────────────────────────
  *
- * One `stat` per decision. The file is read and parsed again only when its
+ * One `stat` per file per decision. A file is read and parsed again only when its
  * modification time, change time or size is not what the last parse saw.
  * There is no watcher and no timer: nothing runs between decisions.
  */
@@ -216,6 +217,17 @@ export function createActSiteSource(options: ActSiteSourceOptions): ActSiteSourc
   };
 }
 
+/** Both lists, as they stand at this decision. */
+function withExtra(first: ActSiteSource, extra: ActSiteSource): ActSiteSource {
+  return () => {
+    const base = first();
+    const more = extra();
+    if (more.length === 0) return base;
+    const known = new Set(base.map((entry) => entry.toLowerCase()));
+    return [...base, ...more.filter((entry) => !known.has(entry.toLowerCase()))];
+  };
+}
+
 /**
  * One source per environment, shared by every door that asks.
  *
@@ -248,13 +260,26 @@ export function actSiteSourceOf(
     const floor = callerFloor.getStore() ?? environment.attachedActSites;
     const existing = sources.get(floor);
     if (existing !== undefined) return existing;
-    const created = createActSiteSource({
+    const write = log ?? ((line: string) => process.stderr.write(`${line}\n`));
+    const first = createActSiteSource({
       env: floor,
       ...(environment.attachedActSitesFile === undefined
         ? {}
         : { file: environment.attachedActSitesFile }),
-      log: log ?? ((line) => process.stderr.write(`${line}\n`)),
+      log: write,
     });
+    const extraFile = environment.attachedActSitesExtraFile;
+    const created =
+      extraFile === undefined
+        ? first
+        : withExtra(
+            first,
+            createActSiteSource({
+              env: [],
+              file: extraFile,
+              log: (line) => write(`BROKER_ATTACHED_ACT_SITES_EXTRA_FILE: ${line}`),
+            }),
+          );
     sources.set(floor, created);
     return created;
   };
