@@ -2222,9 +2222,12 @@ grant secret; the associated data is `saved-login|v1|` and the lease key. The pl
 `iat`-5 to `iat`+60, once per `id` in a process, for that lease; origins are exact, `https` only
 except on loopback. It is never recorded or echoed.
 
-**The step** ends within 45 seconds. Fields are filled and the button pressed by one function in an
+**The step** ends within 45 seconds. It first gives the page up to 10 of them to finish loading, so
+its own handlers are attached, and goes on as the page is when they run out. Fields are filled and the button pressed by one function in an
 isolated world, which holds the elements it found and re-checks origin, field and where the form
-sends (`action` and `formaction`, read as attributes) in the same call as each write and press. The
+sends (`action`, `formaction` and the target, read as attributes and trimmed only as a browser trims
+them) in the same call as each write and press. A form that would be sent by GET is made a POST in
+the call that presses it, so neither value is written into an address. The
 form must be in the top document (open shadow roots count), with one username field and, at the
 password step, exactly one password field and one submit button that signs in. Anything else is
 refused before the password is typed. The page's host must be on the act list at each step.
@@ -2241,12 +2244,20 @@ shown, the tab is closed, its row and its lease end (the lease `revoked`, with t
 `secret_filled` row, and every output of the session — snapshot and `find`, console, network,
 cookies, navigate results, addresses, file names, control names, errors — is scrubbed of every held
 value before it is filtered or written. While one is held: `evaluate` is refused
-(`evaluate.secret_tab`) and downloads too (`download.secret_tab`) anywhere in that browser; a capture
+(`evaluate.secret_tab`) and downloads too (`download.secret_tab`) anywhere in that browser, and the
+result of either is dropped if a password was typed at any moment while it ran; a capture
 is refused while a field, attribute or text of the page holds it, open shadow roots and same-origin
 frames included (`capture.secret_shown`); and a tab
 marked as having received one whose value is gone is not read at all. The value is dropped when the
-tab closes. The limits of §3.8a apply: a value the page transforms is not recognised, and text a
-caller types into a page is scrubbed when it equals the password, which tells that caller so.
+tab closes; a close that finds no tab keeps it, since the tab may still be open. The limits of
+§3.8a apply: a value the page transforms is not recognised, and text a caller types into a page is
+scrubbed when it equals the password, which tells that caller so.
+
+**Further limits.** A picture can be taken of a password shown inside a closed shadow root or by a
+stylesheet's `content`, which the look before a capture cannot read. A ticket is spent only in the
+process that accepted it: a second process holding the same grant secret would accept it again within
+its 60 seconds. A redirect that forwards the POST (307 or 308) from an allowed origin to another
+cannot be seen before the form is sent.
 
 ### 3.9 `browser_read`
 
