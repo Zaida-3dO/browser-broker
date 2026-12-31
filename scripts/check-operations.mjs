@@ -797,16 +797,17 @@ export async function runOperationsCheck() {
     // line — the CLI route carries a written waiver for it — so the keyed
     // walk above cannot reach it, and this is where the shipped tool
     // executable is proved to answer it. **No browser is involved and none
-    // may be**: the check reads a profile off disk, and this scratch
-    // store has no profile directory in it — the setup handshake that would
-    // create one runs on the command-line route, not on the shim's. The
-    // honest answer in that state is the `no-profile` evidence: reported,
-    // not refused, and naming the browser it is about. A build whose service
-    // does not register the operation would answer a refusal instead, and
-    // this fails — which is the same exposure this check exists for, one
-    // operation along.
+    // may be**: the check reads a profile off disk, so it is asked with a
+    // profile root of its own that nothing has written to. The root the walk
+    // above used will not do: the setup handshake and a browser launch both
+    // make a profile directory there, and what is then in it depends on the
+    // browser the machine has. The honest answer for an absent profile is
+    // the `no-profile` evidence: reported, not refused, and naming the
+    // browser it is about. A build whose service does not register the
+    // operation would answer a refusal instead, and this fails — which is
+    // the same exposure this check exists for, one operation along.
     const keyless = await spawnBinary(TOOL_SHIM, [], {
-      env: environment,
+      env: { ...environment, BROKER_PROFILE_ROOT: path.join(temporaryRoot, 'untouched-profiles') },
       input: callLine(1, 'browser_profile_sessions', { origin: 'example.com' }),
     });
     const keylessAnswer = toolOutcome(parseMessages(keyless.stdout)[0])?.value;
