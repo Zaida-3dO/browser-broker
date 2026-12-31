@@ -35,10 +35,10 @@ function markupSpellings(text: string): string[] {
 }
 
 /**
- * A value longer than this is looked for in its whole spellings only: no
- * password is so long, and a page could fill a field to slow every read.
+ * A value longer than this is looked for in its whole spellings only: few
+ * passwords are so long, and a page could fill a field to slow every read.
  */
-const LONGEST_IN_ADDRESS = 1024;
+const LONGEST_IN_ADDRESS = 128;
 
 /** The one byte an older page writes for each character it has beyond ASCII. */
 const OLDER_BYTES = new Map(
