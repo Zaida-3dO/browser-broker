@@ -40,13 +40,19 @@ function markupSpellings(text: string): string[] {
  */
 const LONGEST_IN_ADDRESS = 128;
 
-/** The one byte an older page writes for each character it has beyond ASCII. */
-const OLDER_BYTES = new Map(
-  Array.from({ length: 128 }, (_, at): [string, number] => [
-    new TextDecoder('windows-1252').decode(Uint8Array.of(at + 128)),
-    at + 128,
+/**
+ * The one byte a windows-1252 page writes for each character it has beyond
+ * ASCII. Written out, because some versions of Node decode it as latin-1.
+ * From 0xa0 on, the byte is the character's own number.
+ */
+const OLDER_BYTES = new Map([
+  ...[...'€ ‚ƒ„…†‡ˆ‰Š‹Œ Ž  ‘’“”•–—˜™š›œ žŸ'].map((one, at): [string, number] => [one, at + 0x80]),
+  ...Array.from({ length: 0x60 }, (_, at): [string, number] => [
+    String.fromCharCode(at + 0xa0),
+    at + 0xa0,
   ]),
-);
+]);
+OLDER_BYTES.delete(' '); // the five bytes that stand for nothing
 
 /** Bytes percent-encoded, in either case, up to three times over. */
 function percentForms(bytes: Iterable<number>): string[] {
