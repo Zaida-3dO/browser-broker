@@ -3,11 +3,13 @@
  * checks that no password reached any field, not only what it said.
  */
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import test from 'node:test';
 
 import type { TabHandle } from '../../src/browser/driver.ts';
 import { SIGN_IN_TIMINGS, type SignInTimings } from '../../src/browser/signin-flow.ts';
 import { AttachedError } from '../../src/attach/errors.ts';
+import { grantValueDigest } from '../../src/attach/gate.ts';
 import { browserAvailable, skipReason } from '../helpers/browser.ts';
 import { launchedAttached, type LaunchedAttached } from '../helpers/launched-attached.ts';
 import { BOTH, EMAIL, PASS, PASSWORD, USERNAME, html, loginSite } from '../helpers/login-site.ts';
@@ -20,6 +22,7 @@ const TIMINGS: SignInTimings = {
   outcomeWaitMs: 3_000,
   callMs: 2_000,
   pollMs: 100,
+  readyWaitMs: 3_000,
 };
 
 interface Run {
@@ -146,6 +149,22 @@ test('refused before the password is typed', { skip }, async () => {
       BOTH('<input name="action" value="x">', `action="${away}" method="post"`),
       /sends to an address/u,
     ],
+    [
+      'an action of a no-break space, under a base elsewhere',
+      `<base href="${elsewhere.origin}/">${BOTH('', 'action="&nbsp;" method="post"')}`,
+      /form sends to an address/u,
+    ],
+    [
+      'a formaction of a no-break space, under a base elsewhere',
+      `<base href="${elsewhere.origin}/"><form action="" method="post">${EMAIL}${PASS}<button formaction="&nbsp;">Sign in</button></form>`,
+      /button sends to an address/u,
+    ],
+    [
+      'a target that only looks like this tab',
+      BOTH('', 'action="/done" method="post" target="&nbsp;_self"'),
+      /other than this tab/u,
+    ],
+    ['a base that opens another tab', `<base target="_blank">${BOTH()}`, /other than this tab/u],
     [
       'cross-origin formaction',
       `<form action="/done" method="post">${EMAIL}${PASS}<button formaction="${away}">Sign in</button></form>`,
@@ -498,3 +517,245 @@ test('a page that stops answering ends the step inside its bound', { skip }, asy
     await site.close();
   }
 });
+
+test('neither value goes into an address, however the form is written', { skip }, async () => {
+  const image = '<img src="/never" alt="">';
+  const rows: [string, string][] = [
+    [
+      'a script that attaches late',
+      `${BOTH('', 'action="/done"')}<script async src="/late.js"></script>`,
+    ],
+    ['no method', BOTH('', 'action="/kept"')],
+    ['a method that only looks like post', BOTH('', 'action="/kept" method="&nbsp;post"')],
+    [
+      'a button that asks for get',
+      `<form action="/kept" method="post">${EMAIL}${PASS}<button formmethod="get">Sign in</button></form>`,
+    ],
+    [
+      'a username page with no method',
+      `<form action="/step2">${EMAIL}<button>Next</button></form>`,
+    ],
+    ['a page that never finishes loading', BOTH() + image],
+  ];
+  const site = await loginSite(
+    Object.fromEntries([
+      ...rows.map(([, body], at): [string, string] => [`/g${String(at)}`, html(body)]),
+      ['/kept', html('<h1>Welcome</h1>')],
+    ]),
+  );
+  try {
+    for (const [at, [what]] of rows.entries()) {
+      const live = await launchedAttached({
+        attachedActSites: ['127.0.0.1'],
+        signInTimings: TIMINGS,
+      });
+      try {
+        const tab = await live.session.openTab();
+        const page = live.pageOf(tab.driverTabId);
+        const addresses: string[] = [];
+        page.on('framenavigated', (frame) => addresses.push(frame.url()));
+        await page.goto(`${site.origin}/g${String(at)}`, { waitUntil: 'domcontentloaded' });
+        const result = await live.session.signInSaved(
+          tab,
+          { label: 'shop.example', username: USERNAME, password: PASSWORD, origins: [site.origin] },
+          () => undefined,
+        );
+        assert.equal(result.outcome, 'signed_in', what);
+        assert.ok(!addresses.some((address) => /password=|email=/u.test(address)), what);
+        // The late script sends the form itself, and only once it has attached.
+        if (at === 0) {
+          assert.deepEqual(
+            site.received.map(({ path }) => path),
+            ['/spa-done'],
+            what,
+          );
+        }
+      } finally {
+        await live.close();
+      }
+    }
+  } finally {
+    await site.close();
+  }
+});
+
+/** An owner's grant for one evaluate on loopback, as the operator side signs it. */
+function evaluateGrant(secret: string, leaseKey: string, expression: string): string {
+  const at = String(Math.floor(Date.now() / 1_000));
+  const digest = grantValueDigest(expression);
+  const payload = [leaseKey, '', '', '127.0.0.1', at, 'evaluate', digest].join('|');
+  return `${at}.${createHmac('sha256', secret).update(payload).digest('base64url')}`;
+}
+
+test(
+  'nothing an expression or a download returns outlives a password typed meanwhile',
+  { skip },
+  async () => {
+    const secret = 'evaluate-test-key';
+    const site = await loginSite();
+    /** What happens in the browser while the expression or the fetch is running. */
+    let during: () => Promise<unknown> = () => Promise.resolve();
+    const live = await launchedAttached({
+      attachedActSites: ['127.0.0.1'],
+      ownerGrantSecret: secret,
+      signInTimings: TIMINGS,
+      evaluateProbe: () => during(),
+      downloadProbe: async (request) => {
+        await during();
+        return { finalUrl: request.url } as never;
+      },
+    });
+    try {
+      const asked = await live.session.openTab();
+      await live.pageOf(asked.driverTabId).goto(`${site.origin}/account`);
+      // A grant is good once, so each run asks about an expression of its own.
+      let asks = 0;
+      const evaluate = () => {
+        const expression = String((asks += 1));
+        return live.session.evaluate(asked, expression, {
+          claimId: 'claim',
+          leaseKey: 'lease',
+          ownerGrant: evaluateGrant(secret, 'lease', expression),
+        });
+      };
+      const download = () =>
+        live.session.download(asked, { url: `${site.origin}/account`, maxBytes: 1_000 });
+      const signIn = async (): Promise<TabHandle> => {
+        const tab = await live.session.openTab();
+        await live.pageOf(tab.driverTabId).goto(`${site.origin}/both`);
+        await live.session.signInSaved(
+          tab,
+          { label: 'shop.example', username: USERNAME, password: PASSWORD, origins: [site.origin] },
+          () => undefined,
+        );
+        return tab;
+      };
+      const gone = async (): Promise<void> => {
+        await live.session.closeTab(await signIn());
+      };
+      const rows: [string, () => Promise<unknown>, () => Promise<unknown>, string][] = [
+        ['held when it ends', evaluate, signIn, 'evaluate.secret_tab'],
+        ['held and dropped again', evaluate, gone, 'evaluate.secret_tab'],
+        [
+          'dropped, then thrown',
+          evaluate,
+          () => gone().then(() => Promise.reject(new Error(PASSWORD))),
+          'evaluate.secret_tab',
+        ],
+        ['held when the fetch ends', download, signIn, 'download.secret_tab'],
+        ['held and dropped during a fetch', download, gone, 'download.secret_tab'],
+      ];
+      for (const [what, run, meanwhile, rule] of rows) {
+        let made: unknown;
+        during = async () => {
+          made = await meanwhile();
+          return PASSWORD;
+        };
+        await assert.rejects(
+          run(),
+          (error: unknown) => error instanceof AttachedError && error.rule === rule,
+          what,
+        );
+        if (meanwhile === signIn) await live.session.closeTab(made as TabHandle);
+      }
+    } finally {
+      await live.close();
+      await site.close();
+    }
+  },
+);
+
+test(
+  'a placeholder for another secret is still refused once a login is held',
+  { skip },
+  async () => {
+    const site = await loginSite();
+    const run = await open(`${site.origin}/both`);
+    try {
+      await run.signIn([site.origin]);
+      await assert.rejects(
+        run.live.session.act(
+          run.tab,
+          { action: 'fill_form', fields: [{ ref: 'e1', value: '{{secret:other}}' }] },
+          {
+            received: ['shop.example'],
+            resolve: () => Promise.reject(new Error('unused')),
+            record: () => undefined,
+          },
+        ),
+        (error: unknown) => error instanceof AttachedError && error.rule === 'attached.no_secrets',
+      );
+    } finally {
+      await run.live.close();
+      await site.close();
+    }
+  },
+);
+
+test(
+  'a tab that would not close is reported as not cleared, and stays held',
+  { skip },
+  async () => {
+    const sticky = html(
+      BOTH(),
+      `const field=document.querySelector('[type=password]');let kept='';
+     field.addEventListener('input',()=>{kept=field.value||kept;field.value=kept});
+     document.querySelector('form').onsubmit=(e)=>e.preventDefault();`,
+    );
+    const site = await loginSite({ '/sticky': sticky });
+    const login = {
+      label: 'shop.example',
+      username: USERNAME,
+      password: PASSWORD,
+      origins: [site.origin],
+    };
+    const unwritable = (): never => {
+      throw new Error('the store would not take the row');
+    };
+    try {
+      /** What the close answers, and what recording it does. */
+      const rows: [string, 'not_found' | undefined, () => void, Record<string, unknown>][] = [
+        ['not found', 'not_found', () => undefined, { outcome: 'unclear', notCleared: true }],
+        [
+          'the record cannot be written',
+          undefined,
+          unwritable,
+          { outcome: 'unclear', tabClosed: true },
+        ],
+      ];
+      for (const [what, answers, onClosed, expected] of rows) {
+        const run = await open(`${site.origin}/sticky`);
+        try {
+          if (answers !== undefined) run.live.session.closeTab = () => Promise.resolve(answers);
+          const result = await run.live.session.signInSaved(
+            run.tab,
+            login,
+            () => undefined,
+            onClosed,
+          );
+          assert.deepEqual(result, expected, what);
+        } finally {
+          await run.live.close();
+        }
+      }
+
+      // A tab whose debugging ended may still be open, so its value is kept.
+      const run = await open(`${site.origin}/both`);
+      try {
+        await run.signIn([site.origin]);
+        await run.live.pageOf(run.tab.driverTabId).close();
+        assert.equal(await run.live.session.closeTab(run.tab), 'not_found');
+        const other = await run.live.session.openTab();
+        await assert.rejects(
+          run.live.session.evaluate(other, '1'),
+          (error: unknown) =>
+            error instanceof AttachedError && error.rule === 'evaluate.secret_tab',
+        );
+      } finally {
+        await run.live.close();
+      }
+    } finally {
+      await site.close();
+    }
+  },
+);

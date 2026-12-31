@@ -26,6 +26,8 @@ export interface SignInPage {
 export interface SignInTimings {
   /** The whole step, including the clearing. */
   readonly totalMs: number;
+  /** How long a page is given to finish loading before it is filled as it is. */
+  readonly readyWaitMs: number;
   readonly passwordWaitMs: number;
   readonly outcomeWaitMs: number;
   readonly callMs: number;
@@ -34,6 +36,7 @@ export interface SignInTimings {
 
 export const SIGN_IN_TIMINGS: SignInTimings = {
   totalMs: 45_000,
+  readyWaitMs: 10_000,
   passwordWaitMs: 15_000,
   outcomeWaitMs: 15_000,
   callMs: 4_000,
@@ -221,8 +224,18 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
     return last?.ready === true && last.passwordEmpty ? 'wrong_password' : 'unclear';
   };
 
+  /** A page's own handlers may not be attached until it has loaded. */
+  const awaitLoaded = async (): Promise<void> => {
+    const deadline = until(timings.readyWaitMs);
+    while (Date.now() < deadline) {
+      if ((await stepState(deadline))?.ready === true) return;
+      await sleep(timings.pollMs);
+    }
+  };
+
   const attempt = async (): Promise<SignInOutcome> => {
     requireAllowed();
+    await awaitLoaded();
     const found = await call<ScanAnswer>({ op: 'scan', phase: 'first', origins });
     if (found.found === 'human_check') return 'human_check';
     if (found.found === 'code') return 'code_needed';

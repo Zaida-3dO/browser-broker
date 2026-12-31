@@ -104,6 +104,7 @@ interface PageScope {
       matches(this: El, selector: string): boolean;
       closest(this: El, selector: string): El | null;
       querySelectorAll: Find;
+      setAttribute(this: El, name: string, value: string): void;
     };
   };
   readonly Document: { readonly prototype: { querySelectorAll: Find } };
@@ -321,10 +322,13 @@ export function signInInPage(command: SignInCommand): unknown {
     if (!origins.includes(scope.location.origin)) {
       return 'the page is not on an origin this login is for';
     }
+    // A browser strips only these from an address: a no-break space stays, and
+    // then resolves against the page's base, which can be anywhere.
     const resolve = (value: string | null): string => {
-      if (value === null || value.trim() === '') return scope.location.origin;
+      const address = (value ?? '').replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+      if (address === '') return scope.location.origin;
       try {
-        return new scope.URL(value, getter<string>(scope.Node.prototype, 'baseURI').call(doc))
+        return new scope.URL(address, getter<string>(scope.Node.prototype, 'baseURI').call(doc))
           .origin;
       } catch {
         return 'null';
@@ -338,9 +342,13 @@ export function signInInPage(command: SignInCommand): unknown {
       return 'the button sends to an address this login is not for';
     }
     const base = query(doc, 'base[target]')[0];
-    const target = lower(
-      attr(button, 'formtarget') ?? attr(form, 'target') ?? (base ? attr(base, 'target') : ''),
-    );
+    // Not trimmed: a browser takes a padded name for another window's.
+    const target = (
+      attr(button, 'formtarget') ??
+      attr(form, 'target') ??
+      (base ? attr(base, 'target') : null) ??
+      ''
+    ).toLowerCase();
     if (!['', '_self', '_top', '_parent'].includes(target)) {
       return 'the form opens its answer somewhere other than this tab';
     }
@@ -495,6 +503,17 @@ export function signInInPage(command: SignInCommand): unknown {
       if (blocked !== null) return no(blocked);
       if (all('input').filter((i) => typeOf(i) === 'password' && visible(i)).length > 1) {
         return no('a second password field appeared');
+      }
+      // A form sent by GET writes its fields into the address, and a script that
+      // means to send it another way may not have attached yet.
+      const own = attr(button, 'formmethod');
+      const method = (own ?? attr(form, 'method') ?? '').toLowerCase();
+      if (method !== 'post' && method !== 'dialog') {
+        scope.Element.prototype.setAttribute.call(
+          own === null ? form : button,
+          own === null ? 'method' : 'formmethod',
+          'post',
+        );
       }
       scope.HTMLElement.prototype.click.call(button);
       return { ok: true };

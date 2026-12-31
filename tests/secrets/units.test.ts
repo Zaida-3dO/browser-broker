@@ -236,6 +236,35 @@ test('a value the page put in an address unescaped is removed as the browser wro
   assert.equal(scrub(encodeURI(value)), REDACTION_MARK);
 });
 
+test('the spellings a snapshot, a serialised page and an address write are removed', () => {
+  /** The value, then what an output holds, each written out by hand. */
+  const rows: [string, string, string][] = [
+    ['both quotes', `ab'c"d`, `ab''c\\"d`],
+    ['a quote and a backslash', String.raw`ab'c\d`, String.raw`ab''c\\d`],
+    ['two spaces', 'pass  word', 'pass word'],
+    ['spaces at the ends', ' pass word ', 'pass word'],
+    ['collapsed, escaped and quoted at once', `q'  "z9`, `q'' \\"z9`],
+    ['a soft hyphen', 'pass\u00adword', 'password'],
+    ['as markup text', `a&b<c>d"e`, `a&amp;b&lt;c&gt;d"e`],
+    ['as a markup attribute', `a&b<c>d"e`, `a&amp;b&lt;c&gt;d&quot;e`],
+    ['in an attribute that keeps its brackets', `a&b<c>d"e`, `a&amp;b<c>d&quot;e`],
+  ];
+  for (const [what, value, written] of rows) {
+    assert.equal(scrubberFor([value])(`- "${written}"`), `- "${REDACTION_MARK}"`, what);
+  }
+  // A short spelling of an odd value would blank ordinary text.
+  assert.equal(scrubberFor(['a    '])('a cat'), 'a cat');
+
+  // A path, as parsers that escape `^` there and those that do not write it.
+  const value = `ä b"c<d>'e\\{f\`g}^h|i&j%k`;
+  for (const path of [
+    "%C3%A4%20b%22c%3Cd%3E'e/%7Bf%60g%7D%5Eh|i&j%k",
+    "%C3%A4%20b%22c%3Cd%3E'e/%7Bf%60g%7D^h|i&j%k",
+  ]) {
+    assert.equal(scrubberFor([value])(`a/${path}`), `a/${REDACTION_MARK}`, path);
+  }
+});
+
 test('a value cut off at the end of a text leaves nothing of its beginning', () => {
   const value = FAKE_VALUES.special;
   const encoded = encodeURIComponent(value);

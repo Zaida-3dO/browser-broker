@@ -70,6 +70,15 @@ form.addEventListener('submit', (event) => {
     .then(() => location.assign('/account'));
 });`;
 
+/** A handler that arrives after the page is parsed, and sends the form itself. */
+const LATE = `
+const form = document.querySelector('form');
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  fetch('/spa-done', { method: 'POST', body: new URLSearchParams(new FormData(form)) })
+    .then(() => location.assign('/account'));
+});`;
+
 const BOTH = (extra = '', attributes = 'action="/done" method="post"'): string =>
   `<form ${attributes}>${EMAIL}${PASS}<button>Sign in</button>${extra}</form>`;
 
@@ -102,6 +111,12 @@ export async function loginSite(pages: Record<string, string> = {}): Promise<Log
       const given = pages[url.pathname];
       if (given !== undefined) return send(given);
       switch (url.pathname) {
+        case '/late.js':
+          response.writeHead(200, { 'content-type': 'text/javascript' });
+          setTimeout(() => response.end(LATE), 1_000);
+          return;
+        case '/never':
+          return; // left open until the server closes
         case '/two-step':
           return send(
             html(

@@ -95,7 +95,7 @@ import type { ConnectPageRequest } from '../attach/connect-launcher.ts';
 import { AttachedError } from '../attach/errors.ts';
 import { BrokerError } from '../errors.ts';
 import { scrubberFor, withoutCutValue } from '../secrets/scrub.ts';
-import { looksLikeSentinel } from '../secrets/sentinel.ts';
+import { containsSentinel } from '../secrets/sentinel.ts';
 import { runSignIn, type SignInOutcome, type SignInTimings } from './signin-flow.ts';
 import { signInInPage, type SignInCommand } from './signin-page.ts';
 import {
@@ -1039,6 +1039,8 @@ export class AttachedBrowserSession implements BrowserSession {
    * can be swapped.
    */
   readonly #held = new Map<string, Map<string, string>>();
+  /** How many times a password has been typed, so one held only for a moment is seen. */
+  #typings = 0;
   readonly #scrubberFor: (values: readonly string[]) => (text: string) => string;
   readonly #signInTimings: SignInTimings | undefined;
 
@@ -1205,8 +1207,9 @@ export class AttachedBrowserSession implements BrowserSession {
    */
   async closeTab(tab: TabHandle): Promise<TabCloseOutcome> {
     const outcome = await this.#closeTabNow(tab);
-    // The page is gone, and a saved login's password goes with it.
-    if (outcome !== 'refused') this.#held.delete(tab.driverTabId);
+    // The page is gone, and a saved login's password goes with it. A tab that
+    // was not found may only have lost its debugging session, so it is kept.
+    if (outcome === 'closed') this.#held.delete(tab.driverTabId);
     return outcome;
   }
 
@@ -1352,7 +1355,7 @@ export class AttachedBrowserSession implements BrowserSession {
     context: AttachedActContext | undefined,
   ): Promise<ArtifactResult> {
     this.#admitSecrets(tab, secrets);
-    if ('value' in request && looksLikeSentinel(request.value)) {
+    if (containsSentinel(request)) {
       throw new AttachedError(
         'attached.no_secrets',
         'A secret sentinel reached an attached browser. Secrets are typed into fields, and an attached browser is never typed into — the secret was never resolved.',
@@ -2400,13 +2403,16 @@ export class AttachedBrowserSession implements BrowserSession {
     this.#requireOurs(tab);
     // Whichever tab it names: a result is the one output whose shape the caller
     // chooses, so no scrubbing of it is complete.
-    if (this.#held.size > 0) {
-      this.#logEvaluation(tab, context, '', 'evaluate.secret_tab');
+    const typings = this.#typings;
+    const refuseIfTyped = (host: string): void => {
+      if (!this.#heldSince(typings)) return;
+      this.#logEvaluation(tab, context, host, 'evaluate.secret_tab');
       throw new AttachedError(
         'evaluate.secret_tab',
-        'A saved login has been typed in this browser, so no expression runs in it while that tab is open. Read the page with browser_read instead.',
+        'A saved login has been typed in this browser, so no expression runs in it while that tab is open, and nothing one returns is passed on. Read the page with browser_read instead.',
       );
-    }
+    };
+    refuseIfTyped('');
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
     const host = hostOf(page.url());
@@ -2446,19 +2452,27 @@ export class AttachedBrowserSession implements BrowserSession {
     // A run that outlives the bound may still reject later; nothing reads it then.
     running.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;
-    const value: unknown = await Promise.race([
-      running,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(
-            new AttachedError(
-              'attached.evaluate_timeout',
-              `The expression did not finish within ${String(this.#evaluateMs)} ms, so the call was ended. The approval is spent and the page is left as it is: ask the owner again if the expression should run.`,
-            ),
-          );
-        }, this.#evaluateMs);
-      }),
-    ]).finally(() => clearTimeout(timer));
+    let value: unknown;
+    try {
+      value = await Promise.race([
+        running,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new AttachedError(
+                'attached.evaluate_timeout',
+                `The expression did not finish within ${String(this.#evaluateMs)} ms, so the call was ended. The approval is spent and the page is left as it is: ask the owner again if the expression should run.`,
+              ),
+            );
+          }, this.#evaluateMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
+    } catch (error) {
+      refuseIfTyped(host);
+      throw error;
+    }
+    // A password typed while it ran may be in what it returned.
+    refuseIfTyped(host);
     let bytes: number;
     try {
       bytes = Buffer.byteLength(JSON.stringify(value) ?? 'undefined', 'utf8');
@@ -2573,12 +2587,15 @@ export class AttachedBrowserSession implements BrowserSession {
 
   async #downloadNow(tab: TabHandle, request: DownloadRequest): Promise<DownloadResult> {
     this.#requireOurs(tab);
-    if (this.#held.size > 0) {
+    const typings = this.#typings;
+    const refuseIfTyped = (): void => {
+      if (!this.#heldSince(typings)) return;
       throw new AttachedError(
         'download.secret_tab',
         'A saved login has been typed in this browser, so no file is fetched while that tab is open: the bytes of a file cannot be scrubbed. Release the lease and claim again to download.',
       );
-    }
+    };
+    refuseIfTyped();
     await this.#awaitReturn(tab);
     const page = this.#page(tab);
 
@@ -2598,14 +2615,22 @@ export class AttachedBrowserSession implements BrowserSession {
     // the gate {@link AttachedSessionOptions.downloadProbe} describes: the
     // fake relay cannot complete this evaluate, and the gate's allow branch
     // has to be provable anyway.
-    const fetched =
+    const fetching = async () =>
       this.#downloadProbe !== undefined
-        ? await this.#downloadProbe(request)
-        : await page.evaluate(downloadInPage, {
+        ? this.#downloadProbe(request)
+        : page.evaluate(downloadInPage, {
             url: request.url,
             maxBytes: request.maxBytes,
             ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           });
+    let fetched: DownloadResult;
+    try {
+      fetched = await fetching();
+    } catch (error) {
+      refuseIfTyped();
+      throw error;
+    }
+    refuseIfTyped();
 
     // **The gate, asked a second time — of the host the bytes arrived on.**
     // The address that was just allowed is the address that was *asked for*;
@@ -2746,6 +2771,7 @@ export class AttachedBrowserSession implements BrowserSession {
               actSites: this.#actSites(),
             }).decision === 'allow',
           typing: (origin) => {
+            this.#typings += 1;
             const held = this.#held.get(tab.driverTabId) ?? new Map<string, string>();
             held.set(login.label, login.password);
             this.#held.set(tab.driverTabId, held);
@@ -2762,8 +2788,13 @@ export class AttachedBrowserSession implements BrowserSession {
               }),
             ]).catch(() => 'refused' as const);
             clearTimeout(timer);
-            onClosed(outcome);
-            return outcome !== 'refused';
+            try {
+              onClosed(outcome);
+            } catch {
+              // The record failing does not undo the typing: the answer must still say what happened.
+            }
+            // Anything but a close may have left the tab, and the password, there.
+            return outcome === 'closed';
           },
           ...(this.#signInTimings === undefined ? {} : { timings: this.#signInTimings }),
         },
@@ -2774,6 +2805,11 @@ export class AttachedBrowserSession implements BrowserSession {
       const at = new URL(page.url());
       return { outcome: result.outcome, url: this.#scrub(`${at.origin}${at.pathname}`) };
     });
+  }
+
+  /** Whether a password is held, or was typed at any moment since `typings` was noted. */
+  #heldSince(typings: number): boolean {
+    return this.#held.size > 0 || this.#typings !== typings;
   }
 
   #heldValues(): string[] {

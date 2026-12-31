@@ -40,6 +40,7 @@ const TIMINGS = {
   outcomeWaitMs: 2_000,
   callMs: 2_000,
   pollMs: 100,
+  readyWaitMs: 3_000,
 };
 
 function ticketFor(
@@ -458,6 +459,7 @@ test('the password is dropped when the lease ends, however it ends', { skip }, a
 
       if (way === 'caller gone') {
         const host = createHost({
+          // injected-test-ok: no shipped binary takes an attached session over a launched page; this is the runtime's own service, and it kills a departed caller's password staying held
           service: run.runtime.service,
           attachedBrowsers: ['mine'],
           hasClaim: run.runtime.hasClaim,
