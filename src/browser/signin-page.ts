@@ -346,9 +346,10 @@ export function signInInPage(command: SignInCommand): unknown {
     const elsewhere = (name: string): boolean =>
       !['', '_self', '_top', '_parent'].includes(name.toLowerCase());
     const bases = query(doc, 'base[target]').map((base) => attr(base, 'target') ?? '');
-    // Not trimmed: a browser takes a padded name for another window's.
+    // Not trimmed: a browser takes a padded name for another window's. An empty
+    // one names nothing, and the browser goes on to the next.
     const target =
-      attr(button, 'formtarget') ?? attr(form, 'target') ?? bases.find(elsewhere) ?? '';
+      [attr(button, 'formtarget'), attr(form, 'target'), bases.find(elsewhere)].find(Boolean) ?? '';
     if (elsewhere(target)) {
       return 'the form opens its answer somewhere other than this tab';
     }

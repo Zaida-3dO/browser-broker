@@ -166,6 +166,11 @@ test('refused before the password is typed', { skip }, async () => {
     ],
     ['a base that opens another tab', `<base target="_blank">${BOTH()}`, /other than this tab/u],
     [
+      'a base behind an empty target',
+      `<base target="_blank">${BOTH('', 'action="/done" method="post" target=""')}`,
+      /other than this tab/u,
+    ],
+    [
       "a base behind one that is not a page's own",
       `<svg><base target="_self"></base></svg><base target="other">${BOTH()}`,
       /other than this tab/u,
@@ -551,11 +556,19 @@ test('neither value goes into an address, however the form is written', { skip }
       'a script that attaches late on the password page',
       `<form action="/late-step" method="post">${EMAIL}<button>Next</button></form>`,
     ],
+    [
+      'a password page that never finishes loading',
+      `<form action="/slow-step" method="post">${EMAIL}<button>Next</button></form>`,
+    ],
   ];
   const site = await loginSite(
     Object.fromEntries([
       ...rows.map(([, body], at): [string, string] => [`/g${String(at)}`, html(body)]),
       ['/kept', html('<h1>Welcome</h1>')],
+      [
+        '/slow-step',
+        html(`<form action="/kept" method="post">${PASS}<button>Sign in</button></form>${image}`),
+      ],
       [
         '/late-step',
         html(

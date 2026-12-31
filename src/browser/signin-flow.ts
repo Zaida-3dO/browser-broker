@@ -175,7 +175,8 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
       if (state.passwordShown) {
         await awaitLoaded();
         requireAllowed();
-        const found = await call<ScanAnswer>({ op: 'scan', phase: 'second', origins }, deadline);
+        // The wait to load may have used up this one's time, so it is not held to it.
+        const found = await call<ScanAnswer>({ op: 'scan', phase: 'second', origins });
         if (found.found === 'password' || found.found === 'both') {
           return { withUsername: found.found === 'both' };
         }
@@ -200,6 +201,10 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
     let left = 0;
     let emptyAgain = 0;
     let last: PageState | undefined;
+    // A fresh copy of the page it was sent from, with nothing said, may only have
+    // been pressed before its script was listening: not the password's fault.
+    const cameBackEmpty = (state: PageState): SignInOutcome =>
+      !state.sameDocument && startPaths.has(state.at) ? 'unclear' : 'wrong_password';
     while (Date.now() < deadline) {
       await sleep(timings.pollMs);
       const state = await stepState(deadline);
@@ -217,14 +222,12 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
       left = gone && !newError ? left + 1 : 0;
       if (left >= 3) return 'signed_in';
       if (newError) return 'wrong_password';
-      // A fresh document with the form back and nothing in it. At the address
-      // it was sent from and with nothing said, the page may only have been
-      // pressed before its script was listening, which is not the password's fault.
+      // A fresh document with the form back and nothing in it.
       emptyAgain = state.ready && !state.sameDocument && state.passwordEmpty ? emptyAgain + 1 : 0;
-      if (emptyAgain >= 3) return startPaths.has(state.at) ? 'unclear' : 'wrong_password';
+      if (emptyAgain >= 3) return cameBackEmpty(state);
     }
     // Emptied in place and still so when the wait ran out.
-    return last?.ready === true && last.passwordEmpty ? 'wrong_password' : 'unclear';
+    return last?.ready === true && last.passwordEmpty ? cameBackEmpty(last) : 'unclear';
   };
 
   /** A page's own handlers may not be attached until it has loaded. */
