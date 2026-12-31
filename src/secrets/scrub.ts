@@ -37,7 +37,35 @@ export function spellingsOf(value: string): string[] {
   spellings.add(encodeURIComponent(value));
   spellings.add(new URLSearchParams({ v: value }).toString().slice(2));
   spellings.add(encodeURIComponent(value).replace(/%20/gu, '+'));
+  // An address the page built by joining strings: the browser escapes only
+  // what its address parser must, which differs by part (query, fragment,
+  // path, where a backslash also becomes a slash), and `encodeURI` differs again.
+  const escapeIn = (text: string, escaped: RegExp): string =>
+    text.replace(escaped, (character) =>
+      [...Buffer.from(character)]
+        .map((byte) => `%${byte.toString(16).toUpperCase().padStart(2, '0')}`)
+        .join(''),
+    );
+  spellings.add(escapeIn(value, /[^!$-&(-;=?-~]/gu));
+  spellings.add(escapeIn(value, /[^!#-;=?-_a-~]/gu));
+  spellings.add(escapeIn(value.replace(/\\/gu, '/'), /[^!$-;=@-\]_a-z|~]/gu));
+  spellings.add(encodeURI(value));
   return [...spellings].filter((spelling) => spelling !== '');
+}
+
+/**
+ * The same for a text that was cut to a length before it could be scrubbed:
+ * a value that straddled the cut left only its beginning, which no whole
+ * spelling matches, so an ending that begins any spelling goes too.
+ */
+export function withoutCutValue(text: string, values: readonly string[]): string {
+  let longest = 0;
+  for (const spelling of values.flatMap(spellingsOf)) {
+    for (let length = Math.min(spelling.length - 1, text.length); length > longest; length -= 1) {
+      if (text.endsWith(spelling.slice(0, length))) longest = length;
+    }
+  }
+  return longest === 0 ? text : text.slice(0, -longest) + REDACTION_MARK;
 }
 
 /**

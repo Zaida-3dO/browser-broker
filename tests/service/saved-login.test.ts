@@ -222,6 +222,8 @@ test('a ticket that is not good for this call types nothing', { skip }, async ()
     // And expressions are over for this tab.
     const evaluated = await run.call('browser_evaluate', { lease_key: key, expression: '1' });
     assert.notEqual(evaluated.value?.['pageDriven'], true);
+    // Not `attached.needs_owner`: nobody is asked to approve what would not run.
+    assert.equal(evaluated.rule, 'evaluate.secret_tab');
     assert.ok(!run.everything().includes(good), 'the ticket is recorded nowhere');
   } finally {
     await run.close();

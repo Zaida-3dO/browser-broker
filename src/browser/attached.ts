@@ -94,7 +94,7 @@ import { openConnectPage } from '../attach/connect-launcher.ts';
 import type { ConnectPageRequest } from '../attach/connect-launcher.ts';
 import { AttachedError } from '../attach/errors.ts';
 import { BrokerError } from '../errors.ts';
-import { scrubberFor } from '../secrets/scrub.ts';
+import { scrubberFor, withoutCutValue } from '../secrets/scrub.ts';
 import { looksLikeSentinel } from '../secrets/sentinel.ts';
 import { runSignIn, type SignInOutcome, type SignInTimings } from './signin-flow.ts';
 import { signInInPage, type SignInCommand } from './signin-page.ts';
@@ -290,6 +290,9 @@ const REPEAT_WINDOW_MS = 30_000;
 
 /** The longest page-supplied control name the action log keeps. */
 const ACTION_NAME_CAP = 200;
+
+/** The lengths `READ_CONTROL` cuts a control's texts to. */
+const CUT_LENGTHS: ReadonlySet<number> = new Set([80, 200, 300]);
 
 /**
  * The keys `press` may send as view-moving.
@@ -1964,7 +1967,11 @@ export class AttachedBrowserSession implements BrowserSession {
   /** A control's names as the page gave them, with any held password taken out. */
   #cleanFacts(facts: ActTarget): ActTarget {
     if (this.#held.size === 0) return facts;
-    const clean = (value: string): string => this.#scrub(value);
+    // The page's read cuts long names before they get here.
+    const clean = (value: string): string =>
+      CUT_LENGTHS.has(value.length)
+        ? withoutCutValue(this.#scrub(value), this.#heldValues())
+        : this.#scrub(value);
     return {
       ...facts,
       ...(facts.accessibleName === undefined

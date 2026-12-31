@@ -9,7 +9,12 @@ import {
   parseCommandLine,
   parseResolverOutput,
 } from '../../src/secrets/resolver.ts';
-import { REDACTION_MARK, scrubberFor, spellingsOf } from '../../src/secrets/scrub.ts';
+import {
+  REDACTION_MARK,
+  scrubberFor,
+  spellingsOf,
+  withoutCutValue,
+} from '../../src/secrets/scrub.ts';
 import { containsSentinel, sentinelName } from '../../src/secrets/sentinel.ts';
 import { FAKE_VALUES } from '../fixtures/fake-secret-values.ts';
 import { fakeResolverCommand } from '../helpers/secrets.ts';
@@ -213,6 +218,31 @@ test('every spelling of a value the outputs use is removed', () => {
   assert.ok(!scrub(`"${JSON.stringify(value)}"`).includes('fa\\"ke'));
   assert.ok(!scrub(`?pw=${encodeURIComponent(value)}`).includes('fa%22ke'));
   assert.ok(!scrub(`?${new URLSearchParams({ pw: value }).toString()}`).includes('fa%22ke'));
+});
+
+test('a value the page put in an address unescaped is removed as the browser wrote it', () => {
+  // No `#` or `?`: those end the part they are in, which transforms the value.
+  const value = `ä b"c<d>'e\\{f\`g}^h|i&j%k`;
+  const scrub = scrubberFor([value]);
+  for (const before of ['?p=', '#', 'a/']) {
+    const address = new URL(before + value, 'https://example.com/').href;
+    assert.ok(!address.includes(value), 'the browser escapes something in it');
+    assert.equal(
+      scrub(address),
+      `https://example.com/${before}${REDACTION_MARK}`,
+      `after "${before}"`,
+    );
+  }
+  assert.equal(scrub(encodeURI(value)), REDACTION_MARK);
+});
+
+test('a value cut off at the end of a text leaves nothing of its beginning', () => {
+  const value = FAKE_VALUES.special;
+  const encoded = encodeURIComponent(value);
+  assert.equal(withoutCutValue(`Copy ${value.slice(0, 6)}`, [value]), `Copy ${REDACTION_MARK}`);
+  assert.equal(withoutCutValue(`?p=${encoded.slice(0, 9)}`, [value]), `?p=${REDACTION_MARK}`);
+  assert.equal(withoutCutValue('Copy it', [value]), 'Copy it');
+  assert.equal(withoutCutValue('Copy it', []), 'Copy it');
 });
 
 test('a value containing another is removed whole, and an empty value removes nothing', () => {

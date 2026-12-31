@@ -1843,12 +1843,36 @@ export function decideEvaluate(
   refuseSentinelIn(expression, 'evaluate.secret_placement', 'an expression');
   const { lease, tab, expiresAt } = admit(scope, input, 'evaluate');
 
+  // ── Refused outright on a tab that has received a secret (§3.8a) ──────
+  //
+  // An expression can read any field, and its result is the one output whose
+  // shape the caller chooses — so no scrubbing of it can be complete. The
+  // refusal is recorded, and thrown before the `evaluate` row or any browser
+  // work: the expression never reaches the page. It comes before the attached
+  // fences, so nobody is asked to approve an expression that would not run.
+  try {
+    refuseEvaluateOnSecretTab(scope.db, tab.tabId);
+  } catch (refusal) {
+    scope.recordRefusal({
+      kind: 'evaluate',
+      outcome: 'deny',
+      guard: 'evaluate.secret_tab',
+      adapter: scope.adapter,
+      claimId: lease.claimId,
+      tabId: tab.tabId,
+      sessionId: lease.sessionId,
+      browserId: tab.browserId,
+      detail: { expressionBytes: Buffer.byteLength(expression, 'utf8') },
+    });
+    throw refusal;
+  }
+
   // ── An attached browser: the two fences, before any row, tab or work ──
   //
   // An expression is a program, and on a browser that holds a person's
   // session it reaches everything the page can (§13n, §13q). So the call is
-  // refused here — as `evaluate`'s own denial, before the secret-tab rule and
-  // before the `evaluate` row, with no tab opened on the way — unless the
+  // refused here — as `evaluate`'s own denial, before the `evaluate` row,
+  // with no tab opened on the way — unless the
   // page's site is on the act list **and** the call carries a grant. The grant
   // is verified by the session, which holds the registry that spends it; this
   // door's job is to make sure an agent's call, which carries none, never
@@ -1884,29 +1908,6 @@ export function decideEvaluate(
         attachedDetail,
       );
     }
-  }
-
-  // ── Refused outright on a tab that has received a secret (§3.8a) ──────
-  //
-  // An expression can read any field, and its result is the one output whose
-  // shape the caller chooses — so no scrubbing of it can be complete. The
-  // refusal is recorded, and thrown before the `evaluate` row or any browser
-  // work: the expression never reaches the page.
-  try {
-    refuseEvaluateOnSecretTab(scope.db, tab.tabId);
-  } catch (refusal) {
-    scope.recordRefusal({
-      kind: 'evaluate',
-      outcome: 'deny',
-      guard: 'evaluate.secret_tab',
-      adapter: scope.adapter,
-      claimId: lease.claimId,
-      tabId: tab.tabId,
-      sessionId: lease.sessionId,
-      browserId: tab.browserId,
-      detail: { expressionBytes: Buffer.byteLength(expression, 'utf8') },
-    });
-    throw refusal;
   }
 
   append(scope.db, {
