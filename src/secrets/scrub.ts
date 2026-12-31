@@ -101,7 +101,7 @@ function addressForms(character: string): string[] {
     forms.push(...others, ...others.map((form) => form.replace(/\\/gu, '/')));
   }
   if (/[^\0-\x7f]/u.test(character) && character.length === 1) {
-    // What the old `escape()` writes.
+    // What `escape()` writes.
     forms.push(`%u${unit}`, `%u${unit.toUpperCase()}`);
   }
   const others: Record<string, string[]> = {
