@@ -19,7 +19,6 @@ import type { AttachedSessionOptions } from '../../src/browser/attached.ts';
 import { browserSessionProvider } from '../../src/service/browser-session.ts';
 import { createHost, helloLine } from '../../src/host/serve.ts';
 import type { OperationName } from '../../src/adapter/operations.ts';
-import { spellingsOf } from '../../src/secrets/scrub.ts';
 import { createBroker } from '../../src/service/broker.ts';
 import { createRuntime } from '../../src/service/runtime.ts';
 import { prepareStore } from '../../src/store/open.ts';
@@ -28,7 +27,7 @@ import { handleRequest } from '../../src/tool/session.ts';
 import { METHODS } from '../../src/tool/protocol.ts';
 import { browserAvailable, skipReason } from '../helpers/browser.ts';
 import { launchedAttached } from '../helpers/launched-attached.ts';
-import { BOTH, PASSWORD, USERNAME, html, loginSite } from '../helpers/login-site.ts';
+import { BOTH, PASSWORD, PASSWORD_CORE, USERNAME, html, loginSite } from '../helpers/login-site.ts';
 import { makeTempStore } from '../helpers/temp-store.ts';
 
 const skip = browserAvailable() ? false : skipReason();
@@ -340,9 +339,8 @@ async function gather(run: Awaited<ReturnType<typeof fixture>>, start: string) {
   return { signedIn, captured, outputs };
 }
 
-/** Whether the password is in the text in any spelling the outputs use. */
-const holds = (text: string): boolean =>
-  spellingsOf(PASSWORD).some((spelling) => text.includes(spelling));
+/** Whether the password is in the text, however it was written there. */
+const holds = (text: string): boolean => text.includes(PASSWORD_CORE);
 
 for (const [start, outcome] of [
   ['/succeeds', 'signed_in'],

@@ -7,7 +7,9 @@ import type { AddressInfo } from 'node:net';
 
 export const USERNAME = 'dummy@example.com';
 /** Chosen to have a different spelling in every encoding an output uses. */
-export const PASSWORD = 'zq7 Pässw"rd&1\\x';
+export const PASSWORD = `zq7 Pä'Qx7vkW9"rd&1\\x`;
+/** A stretch of it that nothing escapes, so a search for it needs no list of spellings. */
+export const PASSWORD_CORE = 'Qx7vkW9';
 
 export interface Submission {
   readonly path: string;

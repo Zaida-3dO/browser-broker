@@ -2186,7 +2186,7 @@ rest of the lease:
   library's own `mask` before the pixels exist.
 
 Removal is by exact match on every spelling the outputs use: as typed, JSON- and YAML-escaped, and
-percent- or form-encoded. Because the service is spawned per caller, a later process does not hold the
+percent-encoded, whichever of its characters were. Because the service is spawned per caller, a later process does not hold the
 value; it **re-resolves** the names `tab_secrets` lists. If that fails — the resolver is gone, or
 refuses — the operation fails rather than writing anything unscrubbed.
 

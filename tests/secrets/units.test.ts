@@ -236,6 +236,37 @@ test('a value the page put in an address unescaped is removed as the browser wro
   assert.equal(scrub(encodeURI(value)), REDACTION_MARK);
 });
 
+test('an address is scrubbed whichever of its characters were escaped, and by whom', () => {
+  const value = `aé'b "c&1\\x%~!z`;
+  const scrub = scrubberFor([value]);
+  const component = encodeURIComponent(value);
+  const rows: [string, string][] = [
+    ['a script, then the browser', new URL(`?p=${component}`, 'https://example.com/').search],
+    ['a form', `?${new URLSearchParams({ p: value }).toString()}`],
+    ['lower case', `?p=${component.replace(/%../gu, (escape) => escape.toLowerCase())}`],
+    ['an address inside an address', `?p=${encodeURIComponent(component)}`],
+    [
+      'the same, by a form',
+      `?p=${encodeURIComponent(new URLSearchParams({ p: value }).toString().slice(2))}`,
+    ],
+    ['the older encoding', `?p=${component.replace('%C3%A9', '%E9')}`],
+    [
+      'every character',
+      `?p=${[...Buffer.from(value)].map((byte) => `%${byte.toString(16).padStart(2, '0')}`).join('')}`,
+    ],
+    ['in markup', `?p=${encodeURI(value).replace('&', '&amp;').replace("'", '&#39;')}`],
+  ];
+  for (const [what, written] of rows) {
+    assert.equal(scrub(written), `?p=${REDACTION_MARK}`, what);
+    assert.equal(withoutCutValue(written.slice(0, 14), [value]), `?p=${REDACTION_MARK}`, what);
+  }
+  // Nothing of either is left where two values overlap.
+  assert.equal(scrubberFor(['xabc', 'bcdefg'])('-xabcdefg-'), `-${REDACTION_MARK}-`);
+  assert.equal(scrubberFor(["abcd'ef", 'abcd'])('?p=abcd%27ef'), `?p=${REDACTION_MARK}`);
+  // A value that is mostly what an address drops or shares with ordinary text.
+  assert.equal(scrubberFor(['a\t\t\t\t'])('a cat'), 'a cat');
+});
+
 test('the spellings a snapshot, a serialised page and an address write are removed', () => {
   /** The value, then what an output holds, each written out by hand. */
   const rows: [string, string, string][] = [
