@@ -8,7 +8,11 @@ import { readEnvironment, type Environment } from '../config/environment.ts';
 import { prepareStore, type StoreHandle } from '../store/open.ts';
 import { ArtifactStore } from '../artifacts/store.ts';
 import type { BrowserDriver, BrowserSession } from '../browser/driver.ts';
-import { browserSessionProvider, type BrowserSessionProvider } from './browser-session.ts';
+import {
+  browserSessionProvider,
+  type BrowserSessionProvider,
+  type BrowserSessionProviderOptions,
+} from './browser-session.ts';
 import { serviceFor } from './bridge.ts';
 import { createBroker, type Broker } from './broker.ts';
 
@@ -119,6 +123,11 @@ export interface RuntimeOptions {
    * thing the assertion is not about.
    */
   readonly driver?: BrowserDriver;
+  /**
+   * How an attached browser is reached, for a test that supplies its own: the
+   * same seam as {@link driver}, for the kind no driver starts.
+   */
+  readonly attachedOpener?: BrowserSessionProviderOptions['attachedOpener'];
 }
 
 /**
@@ -183,6 +192,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
     environment,
     artifacts,
     ...(options.driver === undefined ? {} : { driver: options.driver }),
+    ...(options.attachedOpener === undefined ? {} : { attachedOpener: options.attachedOpener }),
   });
 
   /**

@@ -262,6 +262,12 @@ export const CLI_COMMAND_WAIVERS: readonly { readonly command: string; readonly 
  */
 export const CLI_OPERATION_WAIVERS: readonly OperationWaiver[] = [
   {
+    operation: 'sign_in_saved',
+    reason:
+      'The step takes a sealed login that only an app holding the saved logins can make, and it adds it to a tool call; a command would put it in a shell history and a process list.',
+    coveredBy: 'tool-stdio',
+  },
+  {
     operation: 'doctor',
     reason:
       'The command exists and predates the tool: `broker doctor` is a standalone command rather ' +

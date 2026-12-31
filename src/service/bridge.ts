@@ -468,6 +468,20 @@ export function serviceFor(options: BridgeOptions): BrokerService {
         };
       }
 
+      case 'sign_in_saved': {
+        const key = keyFrom(args);
+        return {
+          ...(await broker.sign_in_saved({
+            key,
+            tabId: tabForKey(db, key),
+            login: argument(args, 'login'),
+            // Handed on untouched: only the operation opens it, and nothing
+            // on the way records it.
+            ticket: argument(args, 'login_ticket', 'loginTicket'),
+          })),
+        };
+      }
+
       case 'sign_in_done':
         return { ...(await broker.sign_in_done({ key: keyFrom(args) })) };
 

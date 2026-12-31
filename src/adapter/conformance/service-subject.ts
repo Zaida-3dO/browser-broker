@@ -5,6 +5,7 @@ import path from 'node:path';
 import { FakeBrowserDriver } from '../../browser/fake.ts';
 import { countActiveClaims } from '../../service/capacity.ts';
 import { createRuntime } from '../../service/runtime.ts';
+import { CONFORMANCE_ATTACHED_BROWSER, CONFORMANCE_GRANT_SECRET } from './cases.ts';
 import type { RuleRegistry } from '../service-seam.ts';
 import type { ConformanceSubject } from './run.ts';
 
@@ -110,6 +111,8 @@ export const SERVICE_RULE_REGISTRY: RuleRegistry = {
     // `signin.finish_owned` are exercised by the service tests, where a
     // second lease and a queued lease can be arranged; a conformance case
     // names one operation and one input and cannot set either up.
+    'signin.saved_login_attached',
+    'signin.saved_login_ticket',
     'signin.what_bounded',
   ],
 };
@@ -177,7 +180,18 @@ export async function makeServiceSubject(): Promise<ConformanceSubject> {
   const runtime = await createRuntime({
     adapter: 'cli',
     driver,
+    // The attached browser the saved-login case claims on. A claim there asks
+    // for a connection, and the fake driver's session stands in for one.
+    attachedOpener: () =>
+      driver.coldStart({
+        browser: CONFORMANCE_ATTACHED_BROWSER,
+        profileDirectory: directory,
+        mode: 'headed',
+      }),
     env: {
+      BROKER_ATTACHED_BROWSERS: CONFORMANCE_ATTACHED_BROWSER,
+      BROKER_ATTACHED_EXTENSION_ID: 'a'.repeat(32),
+      BROKER_OWNER_GRANT_SECRET: CONFORMANCE_GRANT_SECRET,
       BROKER_DB: path.join(directory, 'broker.db'),
       BROKER_ARTIFACTS_ROOT: path.join(directory, 'artefacts'),
       BROKER_PROFILE_ROOT: path.join(directory, 'profiles'),

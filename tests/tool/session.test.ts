@@ -183,9 +183,9 @@ test('every tool has a description, because the description is the only place a 
 });
 
 test('the thirteen tools cover every operation but the retired feedback tool, one action each', () => {
-  // Thirteen tools, fourteen tool-covered operations: `browser_sign_in`
-  // carries two (`request` and `done`). `feedback` is the one operation
-  // with no tool, on purpose.
+  // Thirteen tools, fifteen tool-covered operations: `browser_sign_in`
+  // carries three (`request`, `done` and `saved_login`). `feedback` is the one
+  // operation with no tool, on purpose.
   assert.equal(TOOL_DEFINITIONS.length, 13);
   assert.deepEqual(
     [...TOOL_OPERATIONS].sort((a, b) => a.localeCompare(b)),
@@ -196,7 +196,12 @@ test('the thirteen tools cover every operation but the retired feedback tool, on
   const folded = TOOL_DEFINITIONS.filter((tool) => tool.actions !== undefined);
   assert.deepEqual(
     folded.map((tool) => [tool.name, tool.actions]),
-    [['browser_sign_in', { request: 'sign_in', done: 'sign_in_done' }]],
+    [
+      [
+        'browser_sign_in',
+        { request: 'sign_in', done: 'sign_in_done', saved_login: 'sign_in_saved' },
+      ],
+    ],
   );
 });
 

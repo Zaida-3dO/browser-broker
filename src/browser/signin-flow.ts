@@ -1,8 +1,10 @@
 // The saved-login step's order (`SCHEMA.md` §3.8b), over a line into one page.
 //
-// Everything is refused before typing where it can be. A refusal is thrown; an
-// outcome is returned. Whatever happens after the password was typed, no field
-// is left holding it — and where that cannot be shown, the tab is closed.
+// **A refusal is thrown and means nothing was typed.** Once the username or the
+// password may have reached the page, the answer is an outcome (`unclear` when
+// nothing better is known), so that the attempt is counted as one. Whatever
+// happens after the password was typed, no field is left holding it — and where
+// that cannot be shown, the tab is closed.
 import { AttachedError } from '../attach/errors.ts';
 import {
   signInInPage,
@@ -38,8 +40,10 @@ export const SIGN_IN_TIMINGS: SignInTimings = {
   pollMs: 300,
 };
 
-/** Kept back from the total for clearing the fields. */
+/** Kept back from the total for clearing the fields and, failing that, closing the tab. */
 const CLEAR_RESERVE_MS = 8_000;
+/** The part of that kept for the close. */
+const CLOSE_RESERVE_MS = 3_000;
 
 export interface SignInRequest {
   readonly username: string;
@@ -49,14 +53,16 @@ export interface SignInRequest {
   readonly hostListed: (host: string) => boolean;
   /** Called once, immediately before the password first reaches the page. */
   readonly typing: (origin: string) => void;
-  /** Close the tab, for a password that cannot be cleared from it. */
-  readonly closeTab: () => Promise<void>;
+  /** Close the tab, for a password that cannot be cleared from it; false when it did not close. */
+  readonly closeTab: (withinMs: number) => Promise<boolean>;
   readonly timings?: SignInTimings;
 }
 
 export interface SignInResult {
   readonly outcome: SignInOutcome;
   readonly tabClosed: boolean;
+  /** The password is still in the page and the tab would not close. */
+  readonly notCleared?: true;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,6 +79,7 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
   const timings = request.timings ?? SIGN_IN_TIMINGS;
   const end = Date.now() + timings.totalMs;
   const workEnd = end - Math.min(CLEAR_RESERVE_MS, timings.totalMs / 4);
+  const clearEnd = end - Math.min(CLOSE_RESERVE_MS, timings.totalMs / 8);
   const until = (ms: number): number => Math.min(Date.now() + ms, workEnd);
 
   /** One bounded in-page call. Its failure says nothing of what was sent with it. */
@@ -115,15 +122,27 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
     return url.origin;
   };
 
+  /** Set once anything may have reached the page: from then on nothing is a refusal. */
+  let sent = false;
+
   const step = async (command: SignInCommand): Promise<void> => {
     requireAllowed();
-    const answer = await call<StepAnswer>(command);
+    let answer: StepAnswer;
+    try {
+      answer = await call<StepAnswer>(command);
+    } catch (error) {
+      // No answer is no proof that the page was not written or pressed.
+      sent = true;
+      throw error;
+    }
+    if (answer.ok || answer.wrote === true) sent = true;
     if (!answer.ok) throw formRefusal(answer.why);
   };
 
   const { origins, username, password } = request;
   let typed = false;
   let tabClosed = false;
+  let notCleared = false;
 
   const stepState = async (deadline: number): Promise<PageState | undefined> => {
     try {
@@ -235,29 +254,23 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
   const clear = async (): Promise<void> => {
     for (let tries = 0; tries < 3; tries += 1) {
       try {
-        if ((await call<number>({ op: 'clear', secret: password }, end)) === 0) return;
+        if ((await call<number>({ op: 'clear', secret: password }, clearEnd)) === 0) return;
       } catch {
         // Between documents, or a page that will not answer: try again.
       }
       await sleep(timings.pollMs);
     }
-    tabClosed = true;
-    await request.closeTab();
+    if (await request.closeTab(Math.max(end - Date.now(), 0))) tabClosed = true;
+    else notCleared = true;
   };
 
   let outcome: SignInOutcome;
   try {
     outcome = await attempt();
   } catch (error) {
-    if (typed) await clear();
-    if (tabClosed && error instanceof AttachedError) {
-      throw new AttachedError(
-        error.rule,
-        `${error.message} The password could not be cleared from the page, so the tab was closed.`,
-      );
-    }
-    throw error;
+    if (!sent) throw error;
+    outcome = 'unclear';
   }
   if (typed) await clear();
-  return { outcome, tabClosed };
+  return { outcome, tabClosed, ...(notCleared ? { notCleared: true as const } : {}) };
 }

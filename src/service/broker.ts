@@ -29,6 +29,8 @@ import type {
   NavigateResult,
   ReadInput,
   ReadResult,
+  SavedLoginInput,
+  SavedLoginResult,
   SessionSource,
   TabReplaceInput,
   TabReplaceResult,
@@ -43,6 +45,7 @@ import type {
   RequestSignInInput,
   RequestSignInResult,
 } from './operations/sign-in.ts';
+import type { UsedTickets } from '../secrets/ticket.ts';
 import { readPoolStatus, type PoolStatusResult } from './operations/pool-status.ts';
 import type { BrowserLiveness, StatusInput, StatusResult } from './operations/status.ts';
 import type { BrowserId } from '../browser/driver.ts';
@@ -146,6 +149,9 @@ export interface Broker {
    */
   sign_in: (input: RequestSignInInput) => Promise<RequestSignInResult>;
   sign_in_done: (input: FinishSignInInput) => Promise<FinishSignInResult>;
+  sign_in_saved: (
+    input: Omit<SavedLoginInput, 'grantSecret' | 'usedTickets'>,
+  ) => Promise<SavedLoginResult>;
 }
 
 export interface BrokerOptions {
@@ -371,6 +377,9 @@ export function createBroker(options: BrokerOptions): Broker {
    * service and the session provider are asked about the same list.
    */
   const actSites = actSiteSourceOf(options.environment);
+
+  /** Saved-login tickets already accepted: one set per broker, so per process. */
+  const usedTickets: UsedTickets = new Map();
 
   const withBrowser = <T>(input: T): T => ({
     ...input,
@@ -668,5 +677,11 @@ export function createBroker(options: BrokerOptions): Broker {
     end_sign_in: (input) => run<EndSignInInput, EndSignInResult>('end_sign_in', input),
     sign_in: (input) => run<RequestSignInInput, RequestSignInResult>('sign_in', input),
     sign_in_done: (input) => run<FinishSignInInput, FinishSignInResult>('sign_in_done', input),
+    sign_in_saved: (input) =>
+      run<SavedLoginInput, SavedLoginResult>('sign_in_saved', {
+        ...withBrowser(input),
+        grantSecret: options.environment.ownerGrantSecret,
+        usedTickets,
+      }),
   };
 }

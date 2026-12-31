@@ -204,8 +204,12 @@ describe('the operations check covers every operation the build registers', () =
     // answer there — reported, not refused. The exclusion is spelled as four
     // named operations rather than as a predicate, so a *fifth* unkeyed
     // operation arriving later still fails here and has to be thought about.
-    const unkeyed = ['claim', 'feedback', 'doctor', 'profile_sessions'];
-    const expected = OPERATION_NAMES.filter((name) => !unkeyed.includes(name));
+    //
+    // **`sign_in_saved` is keyed and has no command line either**: it takes a
+    // sealed login, which a command would leave in a shell history. The walk
+    // goes through the command line, so it cannot reach it.
+    const notWalked = ['claim', 'feedback', 'doctor', 'profile_sessions', 'sign_in_saved'];
+    const expected = OPERATION_NAMES.filter((name) => !notWalked.includes(name));
 
     assert.deepEqual(
       [...covered].sort(),

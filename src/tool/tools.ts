@@ -847,7 +847,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     // Each action keeps its own service operation (`sign_in`, `sign_in_done`),
     // so the ledger and the arbitration rules keyed on the operation name
     // still see them apart; only the agent-facing surface is one tool.
-    actions: { request: 'sign_in', done: 'sign_in_done' },
+    actions: { request: 'sign_in', done: 'sign_in_done', saved_login: 'sign_in_saved' },
     // **Row #67 lands here, and §3.2's sentence is the reason.** The
     // description is the only place a calling agent reliably reads, and the
     // measured failure this tool exists to end is one no refusal can reach: a
@@ -860,7 +860,11 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       'step on an attached browser comes back attached.needs_owner) — ask the person to do it, ' +
       'on the tab you already have. Do NOT abandon ' +
       'the task and do NOT fabricate a session by seeding tokens or cookies — ask. ' +
-      'action is required: "request" asks (needs what; takes the browser only while no other ' +
+      'On an attached browser, try action "saved_login" first: it signs in with a saved login ' +
+      '(needs login, its label) without the password reaching you; refused or no saved login, ' +
+      'ask. It answers outcome signed_in, wrong_password, code_needed, human_check or unclear, ' +
+      'and is not to be repeated after wrong_password. ' +
+      'action is required: "saved_login", or "request" asks (needs what; takes the browser only while no other ' +
       'lease holds a tab on it), "done" is for when the person says they are finished (only the ' +
       'lease that asked can call it; it gives the browser back and keeps your lease and tab). ' +
       'Your lease and your tab survive the wait: keep calling browser_status while the person ' +
@@ -871,9 +875,28 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         name: 'action',
         type: 'string',
         required: true,
-        description: '"request" to ask the person to sign in, "done" once they say they have.',
+        description:
+          '"saved_login" to sign in with a saved login, "request" to ask the person to sign in, ' +
+          '"done" once they say they have.',
       },
       LEASE_KEY,
+      {
+        name: 'login',
+        type: 'string',
+        required: false,
+        forActions: ['saved_login'],
+        description:
+          'Only with action "saved_login", where it is required: the label of the saved login.',
+      },
+      {
+        name: 'login_ticket',
+        type: 'string',
+        required: false,
+        forActions: ['saved_login'],
+        description:
+          'Only with action "saved_login". Added by the app that holds the saved logins; never ' +
+          'write it yourself.',
+      },
       {
         name: 'what',
         type: 'string',

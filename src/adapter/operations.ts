@@ -99,6 +99,7 @@ export const OPERATION_NAMES = [
   'feedback',
   'sign_in',
   'sign_in_done',
+  'sign_in_saved',
   'doctor',
   'profile_sessions',
 ] as const;
@@ -137,6 +138,7 @@ const WRITE_OPERATIONS: ReadonlySet<OperationName> = new Set<OperationName>([
   // each appends a ledger row, and each renews the lease that called it.
   'sign_in',
   'sign_in_done',
+  'sign_in_saved',
   // **`doctor` and `profile_sessions` are deliberately absent**, and their
   // absence is the whole of what makes them admissible on the agent surface.
   // See below.

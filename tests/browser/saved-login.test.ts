@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import type { TabHandle } from '../../src/browser/driver.ts';
-import type { SignInTimings } from '../../src/browser/signin-flow.ts';
+import { SIGN_IN_TIMINGS, type SignInTimings } from '../../src/browser/signin-flow.ts';
 import { AttachedError } from '../../src/attach/errors.ts';
 import { browserAvailable, skipReason } from '../helpers/browser.ts';
 import { launchedAttached, type LaunchedAttached } from '../helpers/launched-attached.ts';
@@ -90,6 +90,26 @@ test('a page with its own value setter is given the right values', { skip }, asy
   }
 });
 
+test('a sign-in form in an open shadow root is used', { skip }, async () => {
+  const site = await loginSite({
+    '/shadow': html(
+      '<div id="host"></div>',
+      `document.querySelector('#host').attachShadow({mode:'open'}).innerHTML='${BOTH()}'`,
+    ),
+  });
+  const run = await open(`${site.origin}/shadow`);
+  try {
+    const result = await run.signIn([site.origin]);
+    assert.equal(result.outcome, 'signed_in');
+    assert.deepEqual(site.received, [
+      { path: '/done', fields: { email: USERNAME, password: PASSWORD } },
+    ]);
+  } finally {
+    await run.live.close();
+    await site.close();
+  }
+});
+
 test(
   'a search box beside the form is ignored, and a field filled by something else is replaced',
   { skip },
@@ -144,6 +164,7 @@ test('refused before the password is typed', { skip }, async () => {
       /no username field/u,
     ],
     ['outside a form', `${EMAIL}${PASS}<button>Sign in</button>`, /not inside a form/u],
+    ['only inside a frame', `<iframe srcdoc='${BOTH()}'></iframe>`, /no sign-in form/u],
     [
       'only another provider',
       `<form action="/done">${EMAIL}${PASS}<button>Sign in with another account</button></form>`,
@@ -153,18 +174,6 @@ test('refused before the password is typed', { skip }, async () => {
       'a newsletter box only',
       `<form action="/join" class="newsletter">${EMAIL}<button>Continue</button></form>`,
       /no sign-in form/u,
-    ],
-    [
-      'a username the page rewrites',
-      BOTH() +
-        '<script>document.querySelector("[name=email]").addEventListener("input",(e)=>{e.target.value="x"})</script>',
-      /did not keep the value/u,
-    ],
-    [
-      'a password the page cuts short',
-      BOTH() +
-        '<script>document.querySelector("[name=password]").addEventListener("input",(e)=>{e.target.value=e.target.value.slice(0,4)})</script>',
-      /password field did not keep the value/u,
     ],
   ];
   const site = await loginSite(
@@ -185,8 +194,9 @@ test('refused before the password is typed', { skip }, async () => {
         what,
       );
       const left = await everTyped({ live, tab } as Run);
-      // The page that cuts the value short saw the start of it; nothing keeps any.
-      if (what !== 'a password the page cuts short') assert.ok(!left.includes('zq7'), what);
+      // A refusal means nothing was typed, the username included.
+      assert.ok(!left.includes('zq7'), what);
+      assert.ok(!left.includes(USERNAME), what);
       assert.equal(
         await live.pageOf(tab.driverTabId).evaluate(() => {
           const scope = globalThis as unknown as {
@@ -211,7 +221,7 @@ test('refused before the password is typed', { skip }, async () => {
 test('the wrong origin, or a host off the act list, types nothing', { skip }, async () => {
   const site = await loginSite();
   for (const [what, origins, actSites] of [
-    ['wrong origin', ['https://shop.example'], ['127.0.0.1']],
+    ['wrong origin', ['https://example.com'], ['127.0.0.1']],
     ['host off the list', [site.origin], ['shop.example']],
   ] as const) {
     const run = await open(`${site.origin}/both`, [...actSites]);
@@ -241,11 +251,8 @@ test('a redirect to another origin between the two pages gets no password', { sk
   });
   const run = await open(`${site.origin}/start`);
   try {
-    await assert.rejects(
-      run.signIn([site.origin]),
-      (error: unknown) =>
-        error instanceof AttachedError && error.rule === 'signin.saved_login_origin',
-    );
+    // The username went out, so this is an attempt and not a refusal.
+    assert.equal((await run.signIn([site.origin])).outcome, 'unclear');
     assert.ok(!(await everTyped(run)).includes('zq7'));
     assert.deepEqual(run.typing, []);
     assert.deepEqual(elsewhere.received, []);
@@ -253,6 +260,47 @@ test('a redirect to another origin between the two pages gets no password', { sk
     await run.live.close();
     await site.close();
     await elsewhere.close();
+  }
+});
+
+test('once something was typed the answer is an outcome, never a refusal', { skip }, async () => {
+  /** Each goes wrong after a write or a press; the last column says whether the password was typed. */
+  const rows: [string, string, boolean][] = [
+    [
+      'a username the page rewrites',
+      BOTH() +
+        '<script>document.querySelector("[name=email]").addEventListener("input",(e)=>{e.target.value="x"})</script>',
+      false,
+    ],
+    [
+      'a password the page cuts short',
+      BOTH() +
+        '<script>document.querySelector("[name=password]").addEventListener("input",(e)=>{e.target.value=e.target.value.slice(0,4)})</script>',
+      true,
+    ],
+    [
+      'a button that goes away as the password is typed',
+      BOTH() +
+        '<script>document.querySelector("[name=password]").addEventListener("input",()=>{document.querySelector("button").disabled=true})</script>',
+      true,
+    ],
+  ];
+  const site = await loginSite(
+    Object.fromEntries(rows.map(([, body], at) => [`/a${String(at)}`, html(body)])),
+  );
+  try {
+    for (const [at, [what, , password]] of rows.entries()) {
+      const run = await open(`${site.origin}/a${String(at)}`);
+      try {
+        assert.equal((await run.signIn([site.origin])).outcome, 'unclear', what);
+        assert.equal(run.typing.length, password ? 1 : 0, what);
+      } finally {
+        await run.live.close();
+      }
+    }
+    assert.deepEqual(site.received, []);
+  } finally {
+    await site.close();
   }
 });
 
@@ -333,6 +381,120 @@ test('a password that cannot be cleared closes the tab', { skip }, async () => {
     assert.equal(run.live.context.pages().length, 0);
   } finally {
     await run.live.close();
+    await site.close();
+  }
+});
+
+test('no picture is taken while the page holds the password anywhere', { skip }, async () => {
+  const site = await loginSite({ '/blank': html('<h1>Account</h1><div id="host"></div>') });
+  const run = await open(`${site.origin}/two-step`);
+  try {
+    await run.signIn([site.origin]);
+    const page = run.live.pageOf(run.tab.driverTabId);
+    const capture = () => run.live.session.capture(run.tab, { fullPage: false });
+    /** Each plants the value one way, in a fresh copy of the page. */
+    const rows: [string, string][] = [
+      ['as text', 'document.body.append(value)'],
+      ['as the title', 'document.title = value'],
+      ['in an attribute only', "document.body.setAttribute('data-kept', value)"],
+      ['as text in a same-origin frame', 'frame().body.append(value)'],
+      [
+        'in a field of a same-origin frame',
+        "const d = frame(); const i = d.createElement('input'); d.body.append(i); i.value = value",
+      ],
+      ['in a frame within a frame', 'frame(frame()).body.append(value)'],
+      ['directly in a shadow root', "host.attachShadow({ mode: 'open' }).append(value)"],
+      [
+        'in a shadow root inside a frame',
+        "const d = frame(); const h = d.createElement('div'); d.body.append(h);" +
+          "h.attachShadow({ mode: 'open' }).innerHTML = '<input>'; h.shadowRoot.firstChild.value = value",
+      ],
+    ];
+    for (const [what, plant] of rows) {
+      await page.goto(`${site.origin}/blank`);
+      await capture();
+      await page.evaluate(
+        `((value) => {
+          const host = document.querySelector('#host');
+          const frame = (within = document) => {
+            const made = within.createElement('iframe');
+            within.body.append(made);
+            return made.contentDocument;
+          };
+          ${plant};
+        })(${JSON.stringify(PASSWORD)})`,
+      );
+      await assert.rejects(
+        capture(),
+        (error: unknown) => error instanceof AttachedError && error.rule === 'capture.secret_shown',
+        what,
+      );
+    }
+  } finally {
+    await run.live.close();
+    await site.close();
+  }
+});
+
+test('a page that stops answering ends the step inside its bound', { skip }, async () => {
+  assert.equal(SIGN_IN_TIMINGS.totalMs, 45_000);
+  const short = { ...TIMINGS, totalMs: 6_000, callMs: 1_000 };
+  const hang = '<script>document.forms[0].onsubmit=()=>{for(;;){}}</script>';
+  const site = await loginSite({
+    '/hangs-on-next': html(`<form action="/done">${EMAIL}<button>Next</button></form>${hang}`),
+    '/hangs-on-submit': html(BOTH() + hang),
+  });
+  /** A refusal's words, or the answer given once something was typed. */
+  const rows: [string, string, boolean, RegExp | { outcome: string; tabClosed?: true }][] = [
+    ['before anything is typed', '/both', true, /could not be read or written in time/u],
+    ['on the press after the username', '/hangs-on-next', false, { outcome: 'unclear' }],
+    [
+      'on the press after the password',
+      '/hangs-on-submit',
+      false,
+      { outcome: 'unclear', tabClosed: true },
+    ],
+  ];
+  try {
+    for (const [what, path, hangFirst, expected] of rows) {
+      const live = await launchedAttached({
+        attachedActSites: ['127.0.0.1'],
+        signInTimings: short,
+      });
+      try {
+        const tab = await live.session.openTab();
+        const page = live.pageOf(tab.driverTabId);
+        await page.goto(`${site.origin}${path}`);
+        if (hangFirst) {
+          await page.evaluate('setTimeout(() => { for (;;) {} }, 0)');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const typing: string[] = [];
+        const started = Date.now();
+        const step = live.session.signInSaved(
+          tab,
+          { label: 'shop.example', username: USERNAME, password: PASSWORD, origins: [site.origin] },
+          (origin) => typing.push(origin),
+        );
+        if (expected instanceof RegExp) {
+          await assert.rejects(
+            step,
+            (error: unknown) => error instanceof AttachedError && expected.test(error.message),
+            what,
+          );
+        } else {
+          const answer = await step;
+          assert.equal(answer.outcome, expected.outcome, what);
+          assert.equal(answer.tabClosed, expected.tabClosed, what);
+        }
+        assert.ok(Date.now() - started < short.totalMs + 1_000, what);
+        assert.equal(typing.length, path === '/hangs-on-submit' ? 1 : 0, what);
+      } finally {
+        await live.close();
+      }
+    }
+    assert.deepEqual(site.received, []);
+  } finally {
     await site.close();
   }
 });

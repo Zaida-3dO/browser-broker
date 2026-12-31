@@ -6,7 +6,7 @@
 // button, where the form sends) cannot differ between looking and doing.
 //
 // It reads attributes and calls DOM methods **through the prototypes**: a form
-// control named `action`, `elements` or `getAttribute` replaces the member of
+// control named `action`, `elements` or `getAttribute` shadows the member of
 // that name on its form (and an element can do the same to `document`), so
 // `form.action` may be an input rather than the address.
 //
@@ -39,7 +39,10 @@ export type ScanAnswer =
   | { readonly found: 'code' }
   | { readonly found: 'refused'; readonly why: string };
 
-export type StepAnswer = { readonly ok: true } | { readonly ok: false; readonly why: string };
+export type StepAnswer =
+  | { readonly ok: true }
+  /** `wrote` marks a failure found after the value had gone into the field. */
+  | { readonly ok: false; readonly why: string; readonly wrote?: true };
 
 export interface PageState {
   readonly ready: boolean;
@@ -55,25 +58,91 @@ export interface PageState {
   readonly errors: readonly string[];
 }
 
+interface Box {
+  readonly width: number;
+  readonly height: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+/** A node as this function uses one: a document, a shadow root or an element. */
+interface El {
+  readonly nodeType: number;
+  readonly textContent: string | null;
+  readonly innerText: string;
+  readonly readOnly: boolean;
+  readonly contentDocument: El | null;
+  readonly body: El | null;
+  readonly title: string;
+  readonly readyState: string;
+  getBoundingClientRect(): Box;
+  dispatchEvent(event: object): boolean;
+}
+
+type Find = (this: El, selector: string) => Iterable<El>;
+
+/** What was found by the last look, held on the isolated world's global. */
+interface Held {
+  readonly form: El;
+  readonly button: El;
+  readonly username?: El | undefined;
+  readonly password?: El | undefined;
+}
+
+/** The parts of the page's global this reaches: methods come off the prototypes. */
+interface PageScope {
+  readonly document: El;
+  readonly location: { readonly origin: string; readonly pathname: string };
+  readonly scrollX: number;
+  readonly scrollY: number;
+  readonly Element: {
+    readonly prototype: {
+      getAttribute(this: El, name: string): string | null;
+      getAttributeNames(this: El): string[];
+      checkVisibility(this: El, options: Readonly<Record<string, boolean>>): boolean;
+      getBoundingClientRect(this: El): Box;
+      matches(this: El, selector: string): boolean;
+      closest(this: El, selector: string): El | null;
+      querySelectorAll: Find;
+    };
+  };
+  readonly Document: { readonly prototype: { querySelectorAll: Find } };
+  readonly DocumentFragment: { readonly prototype: { querySelectorAll: Find } };
+  readonly Node: { readonly prototype: { getRootNode(this: El): El } };
+  readonly HTMLElement: { readonly prototype: { click(this: El): void } };
+  readonly HTMLInputElement: { readonly prototype: object };
+  readonly HTMLButtonElement: { readonly prototype: object };
+  readonly HTMLTextAreaElement: { readonly prototype: object };
+  readonly URL: new (url: string, base: string) => { readonly origin: string };
+  readonly InputEvent: new (type: string, init: Readonly<Record<string, boolean>>) => object;
+  readonly Event: new (type: string, init: Readonly<Record<string, boolean>>) => object;
+  __signIn?: Held;
+}
+
 export function signInInPage(command: SignInCommand): unknown {
-  /* eslint-disable @typescript-eslint/no-explicit-any -- the page's own objects */
-  const scope = globalThis as any;
+  const scope = globalThis as unknown as PageScope;
   const doc = scope.document;
 
-  const getter = (proto: any, name: string) => Object.getOwnPropertyDescriptor(proto, name)!.get!;
-  const attr = (element: any, name: string): string | null =>
+  /** A property's own accessors, so an element or form field of the same name cannot stand in. */
+  const accessors = <T>(proto: object, name: string) =>
+    Object.getOwnPropertyDescriptor(proto, name) as {
+      readonly get: (this: El) => T;
+      readonly set: (this: El, value: T) => void;
+    };
+  const getter = <T>(proto: object, name: string) => accessors<T>(proto, name).get;
+  const attr = (element: El, name: string): string | null =>
     scope.Element.prototype.getAttribute.call(element, name);
   const lower = (text: string | null | undefined): string => (text ?? '').trim().toLowerCase();
-  const tagOf = (element: any): string =>
-    lower(getter(scope.Element.prototype, 'tagName').call(element));
-  const shadowOf = (element: any): any =>
-    getter(scope.Element.prototype, 'shadowRoot').call(element);
-  const rootOf = (node: any): any => scope.Node.prototype.getRootNode.call(node);
-  const connected = (node: any): boolean =>
-    getter(scope.Node.prototype, 'isConnected').call(node) === true;
-  const query = (root: any, selector: string): any[] => {
+  const tagOf = (element: El): string =>
+    lower(getter<string>(scope.Element.prototype, 'tagName').call(element));
+  const shadowOf = (element: El): El | null =>
+    getter<El | null>(scope.Element.prototype, 'shadowRoot').call(element);
+  const rootOf = (node: El): El => scope.Node.prototype.getRootNode.call(node);
+  const connected = (node: El): boolean =>
+    getter<boolean>(scope.Node.prototype, 'isConnected').call(node);
+  const query = (root: El, selector: string): El[] => {
     const proto =
-      root === doc
+      root.nodeType === 9
         ? scope.Document.prototype
         : root.nodeType === 11
           ? scope.DocumentFragment.prototype
@@ -82,24 +151,22 @@ export function signInInPage(command: SignInCommand): unknown {
   };
 
   /** Every match in the document and its open shadow roots; same-origin frames when asked. */
-  const all = (selector: string, frames = false): any[] => {
-    const found: any[] = [];
-    const visit = (root: any): void => {
+  const all = (selector: string, frames = false): El[] => {
+    const found: El[] = [];
+    const visit = (root: El): void => {
       found.push(...query(root, selector));
       for (const element of query(root, '*')) {
         const shadow = shadowOf(element);
         if (shadow !== null) visit(shadow);
         const tag = tagOf(element);
         if (frames && (tag === 'iframe' || tag === 'frame')) {
-          let inner: any = null;
+          let inner: El | null;
           try {
             inner = element.contentDocument;
           } catch {
             inner = null;
           }
-          if (inner !== null && inner !== undefined) {
-            found.push(...Array.from(inner.querySelectorAll(selector)));
-          }
+          if (inner !== null) visit(inner);
         }
       }
     };
@@ -107,7 +174,7 @@ export function signInInPage(command: SignInCommand): unknown {
     return found;
   };
 
-  const visible = (element: any): boolean => {
+  const visible = (element: El): boolean => {
     if (!connected(element)) return false;
     if (
       !scope.Element.prototype.checkVisibility.call(element, {
@@ -127,44 +194,49 @@ export function signInInPage(command: SignInCommand): unknown {
       box.bottom + scope.scrollY > 0
     );
   };
-  const usable = (element: any): boolean =>
+  const usable = (element: El): boolean =>
     visible(element) && !scope.Element.prototype.matches.call(element, ':disabled');
 
-  const text = (element: any): string => lower(element?.textContent).replace(/\s+/g, ' ');
+  const text = (element: El): string => lower(element?.textContent).replace(/\s+/g, ' ');
 
-  const labelsOf = (input: any): string => {
+  const labelsOf = (input: El): string => {
     const parts = [attr(input, 'aria-label'), attr(input, 'placeholder')];
     const ids = (attr(input, 'aria-labelledby') ?? '').split(/\s+/).filter(Boolean);
     const root = rootOf(input);
     for (const id of ids) {
-      parts.push(query(root, '[id]').find((node) => attr(node, 'id') === id)?.textContent);
+      parts.push(query(root, '[id]').find((node) => attr(node, 'id') === id)?.textContent ?? null);
     }
-    const labels = getter(scope.HTMLInputElement.prototype, 'labels').call(input);
-    for (const label of Array.from(labels ?? []) as any[]) parts.push(label.textContent);
+    const labels = getter<Iterable<El> | null>(scope.HTMLInputElement.prototype, 'labels').call(
+      input,
+    );
+    for (const label of labels ?? []) parts.push(label.textContent);
     return parts.map((part) => lower(part)).join(' ');
   };
-  const namesOf = (input: any): string =>
+  const namesOf = (input: El): string =>
     [lower(attr(input, 'name')), lower(attr(input, 'id')), labelsOf(input)].join(' ');
-  const tokensOf = (input: any): string[] => lower(attr(input, 'autocomplete')).split(/\s+/);
-  const typeOf = (input: any): string =>
-    getter(scope.HTMLInputElement.prototype, 'type').call(input) as string;
-  const formOf = (control: any): any =>
-    tagOf(control) === 'button'
-      ? getter(scope.HTMLButtonElement.prototype, 'form').call(control)
-      : getter(scope.HTMLInputElement.prototype, 'form').call(control);
+  const tokensOf = (input: El): string[] => lower(attr(input, 'autocomplete')).split(/\s+/);
+  const typeOf = (input: El): string =>
+    getter<string>(scope.HTMLInputElement.prototype, 'type').call(input);
+  const formOf = (control: El): El | null =>
+    getter<El | null>(
+      tagOf(control) === 'button'
+        ? scope.HTMLButtonElement.prototype
+        : scope.HTMLInputElement.prototype,
+      'form',
+    ).call(control);
 
   const CODE =
     /\botp\b|one[\s_-]?time|verification[\s_-]?code|security[\s_-]?code|passcode|2fa|mfa/;
-  const isCodeField = (input: any): boolean =>
+  const isCodeField = (input: El): boolean =>
     tokensOf(input).includes('one-time-code') || CODE.test(namesOf(input));
   const NOT_SIGN_IN = /search|newsletter|subscri|coupon|promo|voucher|query/;
 
-  const formWords = (form: any): string =>
+  const formWords = (form: El): string =>
     ['role', 'action', 'id', 'class', 'name', 'aria-label']
       .map((name) => lower(attr(form, name)))
       .join(' ');
 
-  const isUsernameField = (input: any): boolean => {
+  const isUsernameField = (input: El): boolean => {
     const type = typeOf(input);
     if (type !== 'text' && type !== 'email' && type !== 'tel') return false;
     if (!usable(input) || input.readOnly === true) return false;
@@ -203,7 +275,7 @@ export function signInInPage(command: SignInCommand): unknown {
   const codeField = (): boolean =>
     all('input').some((input) => typeOf(input) !== 'hidden' && usable(input) && isCodeField(input));
 
-  const words = (button: any): string => {
+  const words = (button: El): string => {
     const own =
       tagOf(button) === 'input'
         ? [attr(button, 'value'), attr(button, 'alt')]
@@ -213,12 +285,12 @@ export function signInInPage(command: SignInCommand): unknown {
       ' ',
     );
   };
-  const submitControls = (form: any): any[] =>
+  const submitControls = (form: El): El[] =>
     query(rootOf(form), 'button, input').filter((control) => {
       if (formOf(control) !== form) return false;
       const type =
         tagOf(control) === 'button'
-          ? getter(scope.HTMLButtonElement.prototype, 'type').call(control)
+          ? getter<string>(scope.HTMLButtonElement.prototype, 'type').call(control)
           : typeOf(control);
       return tagOf(control) === 'button'
         ? type === 'submit'
@@ -228,7 +300,7 @@ export function signInInPage(command: SignInCommand): unknown {
     /\bwith\b|forgot|reset|register|sign[\s-]?up|create|join|new account|help|show|hide|cancel|back|guest|passkey|magic|send/;
   const SIGN_IN_WORDS = /\b(sign[\s-]?in|log[\s-]?in)\b/;
   /** The form's own button for this stage, or null when none, or more than one, will do. */
-  const buttonFor = (form: any, stage: 'username' | 'password'): any => {
+  const buttonFor = (form: El, stage: 'username' | 'password'): El | null => {
     const allowed =
       stage === 'username'
         ? /\b(next|continue|sign[\s-]?in|log[\s-]?in)\b/
@@ -239,20 +311,21 @@ export function signInInPage(command: SignInCommand): unknown {
       if (said === '') return stage === 'password';
       return !OTHER_ROUTE.test(said) && allowed.test(said);
     });
-    if (fits.length === 1) return fits[0];
+    if (fits.length === 1) return fits[0]!;
     const signIn = fits.filter((button) => SIGN_IN_WORDS.test(words(button)));
-    return signIn.length === 1 ? signIn[0] : null;
+    return signIn.length === 1 ? signIn[0]! : null;
   };
 
   /** Why this form, sent by this button, must not carry a login; null when it may. */
-  const targetRefusal = (form: any, button: any, origins: readonly string[]): string | null => {
+  const targetRefusal = (form: El, button: El, origins: readonly string[]): string | null => {
     if (!origins.includes(scope.location.origin)) {
       return 'the page is not on an origin this login is for';
     }
     const resolve = (value: string | null): string => {
-      if (value === null || value.trim() === '') return scope.location.origin as string;
+      if (value === null || value.trim() === '') return scope.location.origin;
       try {
-        return new scope.URL(value, getter(scope.Node.prototype, 'baseURI').call(doc)).origin;
+        return new scope.URL(value, getter<string>(scope.Node.prototype, 'baseURI').call(doc))
+          .origin;
       } catch {
         return 'null';
       }
@@ -291,8 +364,9 @@ export function signInInPage(command: SignInCommand): unknown {
       if (passwords.length > 1) {
         return refuse(`the form holds ${passwords.length} password fields`);
       }
-      const password = passwords[0];
-      const form = formOf(password);
+      const password = passwords[0]!;
+      // Not null: a password field outside a form was refused above.
+      const form = formOf(password)!;
       if (tokensOf(password).includes('new-password')) {
         return refuse('the password field asks for a new password');
       }
@@ -316,7 +390,7 @@ export function signInInPage(command: SignInCommand): unknown {
     }
 
     if (phase === 'second') return refuse('no password field is shown yet');
-    const candidates = new Map<any, any[]>();
+    const candidates = new Map<El, El[]>();
     for (const input of all('input').filter((element) => isUsernameField(element))) {
       const form = formOf(input);
       if (form === null) continue;
@@ -335,20 +409,20 @@ export function signInInPage(command: SignInCommand): unknown {
       );
     }
     const [form, inputs] = only;
-    const button = buttonFor(form, 'username');
+    const button = buttonFor(form, 'username')!;
     const blocked = targetRefusal(form, button, origins);
     if (blocked !== null) return refuse(blocked);
     scope.__signIn = { form, button, username: inputs[0] };
     return { found: 'username' };
   };
 
-  const no = (why: string): StepAnswer => ({ ok: false, why });
+  const no = (why: string) => ({ ok: false, why }) as const;
   const held = (kind: 'username' | 'password', origins: readonly string[]): string | null => {
     const stash = scope.__signIn;
     const field = stash?.[kind];
-    if (field === undefined) return 'the field is gone: the page changed';
+    if (stash === undefined || field === undefined) return 'the field is gone: the page changed';
     if (!usable(field) || field.readOnly === true || formOf(field) !== stash.form) {
-      return `the ${kind} field is no longer the one that was found`;
+      return `the ${kind} field is not the one that was found`;
     }
     const type = typeOf(field);
     if (kind === 'password' ? type !== 'password' : !['text', 'email', 'tel'].includes(type)) {
@@ -357,22 +431,22 @@ export function signInInPage(command: SignInCommand): unknown {
     return targetRefusal(stash.form, stash.button, origins);
   };
 
-  const write = (field: any, value: string): void => {
+  const write = (field: El, value: string): void => {
     const proto =
       tagOf(field) === 'textarea'
         ? scope.HTMLTextAreaElement.prototype
         : scope.HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(field, value);
+    accessors<string>(proto, 'value').set.call(field, value);
     field.dispatchEvent(new scope.InputEvent('input', { bubbles: true, composed: true }));
     field.dispatchEvent(new scope.Event('change', { bubbles: true, composed: true }));
   };
-  const read = (field: any): string =>
-    Object.getOwnPropertyDescriptor(
+  const read = (field: El): string =>
+    accessors<string>(
       tagOf(field) === 'textarea'
         ? scope.HTMLTextAreaElement.prototype
         : scope.HTMLInputElement.prototype,
       'value',
-    )!.get!.call(field) as string;
+    ).get.call(field);
 
   const ERROR =
     /incorrect|wrong|invalid|not (valid|recogni[sz]ed|found|right|correct)|doesn.?t match|do not match|does not match|try again|failed|no account|couldn.?t (find|sign|log)/;
@@ -388,7 +462,7 @@ export function signInInPage(command: SignInCommand): unknown {
     return [...new Set(found)];
   };
 
-  const forms = (): any[] => all('input, textarea', true);
+  const forms = (): El[] => all('input, textarea', true);
 
   switch (command.op) {
     case 'scan':
@@ -396,11 +470,11 @@ export function signInInPage(command: SignInCommand): unknown {
     case 'fill': {
       const why = held(command.kind, command.origins);
       if (why !== null) return no(why);
-      const field = scope.__signIn[command.kind];
+      const field = scope.__signIn![command.kind]!;
       write(field, command.value);
       return read(field) === command.value
         ? { ok: true }
-        : no(`the ${command.kind} field did not keep the value`);
+        : { ...no(`the ${command.kind} field did not keep the value`), wrote: true };
     }
     case 'submit': {
       for (const kind of ['username', 'password'] as const) {
@@ -408,14 +482,15 @@ export function signInInPage(command: SignInCommand): unknown {
         if (value === undefined) continue;
         const why = held(kind, command.origins);
         if (why !== null) return no(why);
-        if (read(scope.__signIn[kind]) !== value) {
-          return no(`the ${kind} field no longer holds what was typed`);
+        if (read(scope.__signIn![kind]!) !== value) {
+          return no(`the ${kind} field does not hold what was typed`);
         }
       }
-      const { form, button } = scope.__signIn ?? {};
-      if (button === undefined || !usable(button) || formOf(button) !== form) {
+      const found = scope.__signIn;
+      if (found === undefined || !usable(found.button) || formOf(found.button) !== found.form) {
         return no('the submit button cannot be pressed');
       }
+      const { form, button } = found;
       const blocked = targetRefusal(form, button, command.origins);
       if (blocked !== null) return no(blocked);
       if (all('input').filter((i) => typeOf(i) === 'password' && visible(i)).length > 1) {
@@ -440,13 +515,13 @@ export function signInInPage(command: SignInCommand): unknown {
         passwordEmpty: passwords.length > 0 && passwords.every((i) => read(i) === ''),
         usernameShown: all('input').some(
           (i) =>
-            isUsernameField(i) && formOf(i) !== null && buttonFor(formOf(i), 'username') !== null,
+            isUsernameField(i) && formOf(i) !== null && buttonFor(formOf(i)!, 'username') !== null,
         ),
         errors: errors(),
       } satisfies PageState;
     }
     case 'clear': {
-      const holding = (): any[] => forms().filter((field) => read(field).includes(command.secret));
+      const holding = (): El[] => forms().filter((field) => read(field).includes(command.secret));
       for (const field of holding()) write(field, '');
       return holding().length;
     }
@@ -457,12 +532,17 @@ export function signInInPage(command: SignInCommand): unknown {
         typeof value === 'string' &&
         wanted.some((secret) => value.includes(secret) || flat(value).includes(flat(secret)));
       if (has(doc.title) || forms().some((field) => has(read(field)))) return true;
-      return all('*', true).some(
-        (element) =>
-          Array.from(scope.Element.prototype.getAttributeNames.call(element) as string[]).some(
-            (name) => has(attr(element, name)),
-          ) || has(element.textContent),
-      );
+      return all('*', true).some((element) => {
+        const shadow = shadowOf(element);
+        return (
+          scope.Element.prototype.getAttributeNames
+            .call(element)
+            .some((name) => has(attr(element, name))) ||
+          has(element.textContent) ||
+          // Text directly in a shadow root is in no element's own text.
+          (shadow !== null && has(shadow.textContent))
+        );
+      });
     }
     case 'passwordValues':
       return forms()

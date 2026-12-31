@@ -193,6 +193,10 @@ export const BROWSER_TEST_FILES = [
   'tests/browser/capture-tall-page.test.ts',
   'tests/browser/cross-process-tab.test.ts',
   'tests/capture/ladder-rendered.test.ts',
+  // A saved login is typed into a real page, and what the page then shows,
+  // sends and keeps is what these look through.
+  'tests/browser/saved-login.test.ts',
+  'tests/service/saved-login.test.ts',
 ];
 
 /**

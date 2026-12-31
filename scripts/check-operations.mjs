@@ -223,7 +223,7 @@ function check(description, condition, detail) {
 }
 
 /**
- * The eleven keyed arbitration operations, as the command line spells them,
+ * The keyed arbitration operations, as the command line spells them,
  * each with a payload good enough that the key is the only thing left to
  * refuse.
  *

@@ -98,6 +98,10 @@ test('every operation has a command or a written waiver — §5.3, with the waiv
   // the gap costs an edit to this test, which is the visible change the
   // waiver mechanism exists to demand.
   //
+  // **`sign_in_saved` is a write with no command on purpose:** it takes a
+  // sealed login that would land in a shell history, and the tool route offers
+  // it.
+  //
   // **`doctor` is standalone deliberately:** `broker doctor` exists, in
   // `STANDALONE_COMMANDS` and asserted by name in the test below, and
   // `cli/index.ts` runs it *before* the store is opened for arbitration,
@@ -121,8 +125,8 @@ test('every operation has a command or a written waiver — §5.3, with the waiv
   // write.
   assert.deepEqual(
     CLI_OPERATION_WAIVERS.map((waiver) => waiver.operation),
-    ['doctor', 'profile_sessions'],
-    'the CLI route waives an operation other than the two accounted for, or waives nothing',
+    ['sign_in_saved', 'doctor', 'profile_sessions'],
+    'the CLI route waives an operation other than the three accounted for, or waives nothing',
   );
   for (const operation of ['doctor', 'profile_sessions'] as const) {
     assert.equal(

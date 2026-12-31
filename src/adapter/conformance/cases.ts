@@ -1,3 +1,5 @@
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
+
 import { CAPTURES_BEFORE_WARNING } from '../../capture/tiers.ts';
 import { OPERATION_NAMES } from '../operations.ts';
 import type { CaseSeed, ConformanceCase } from './case.ts';
@@ -85,6 +87,57 @@ const withALiveLease: CaseSeed = {
     // **The key is substituted into the case's input**, so the operation
     // under test is reached rather than being refused for an unknown key.
     return { lease_key: granted.value['key'] };
+  },
+};
+
+/** The attached browser the service subject configures, and the key its tickets are sealed with. */
+export const CONFORMANCE_ATTACHED_BROWSER = 'desk';
+export const CONFORMANCE_GRANT_SECRET = 'conformance-grant-key-which-opens-nothing-else';
+
+/**
+ * A live lease on the attached browser and a ticket sealed for it (§3.8b): the
+ * one call of the saved-login step that the service accepts. The login in it is
+ * a placeholder, and no page is ever reached.
+ */
+const withASealedLogin: CaseSeed = {
+  apply: async (service) => {
+    const granted = await service.perform({
+      operation: 'claim',
+      adapter: 'conformance',
+      arguments: {
+        session_id: 'conformance-seed',
+        browser: CONFORMANCE_ATTACHED_BROWSER,
+        purpose: 'conformance: a lease for the saved-login case',
+      },
+    });
+    if (granted.outcome !== 'accepted' || granted.value['outcome'] !== 'granted') {
+      throw new Error('the seed could not obtain a live lease on the attached browser');
+    }
+    const leaseKey = String(granted.value['key']);
+    const key = createHmac('sha256', CONFORMANCE_GRANT_SECRET)
+      .update('saved-login ticket v1')
+      .digest();
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, nonce);
+    cipher.setAAD(Buffer.from(`saved-login|v1|${leaseKey}`));
+    const sealed = Buffer.concat([
+      cipher.update(
+        JSON.stringify({
+          id: randomBytes(16).toString('hex'),
+          iat: Math.floor(Date.now() / 1_000),
+          origins: ['https://example.com'],
+          label: 'conformance',
+          username: 'nobody@example.com',
+          password: 'a-placeholder',
+        }),
+      ),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+    return {
+      lease_key: leaseKey,
+      login_ticket: `v1.${nonce.toString('base64url')}.${sealed.toString('base64url')}`,
+    };
   },
 };
 
@@ -848,6 +901,35 @@ export const CONFORMANCE_CASES: readonly ConformanceCase[] = [
       outcome: 'refused',
       code: 'sign_in_what_out_of_bounds',
       rule: 'signin.what_bounded',
+    },
+  },
+  {
+    name: 'saved login: a sealed login for a lease on an attached browser is accepted',
+    operation: 'sign_in_saved',
+    seed: withASealedLogin,
+    input: { login: 'conformance' },
+    expect: { outcome: 'accepted' },
+  },
+  {
+    name: 'saved login: a browser that is not attached is refused',
+    operation: 'sign_in_saved',
+    seed: withALiveLease,
+    input: { login: 'conformance' },
+    expect: {
+      outcome: 'refused',
+      code: 'signin.saved_login_attached',
+      rule: 'signin.saved_login_attached',
+    },
+  },
+  {
+    name: 'saved login: a call that names no login is refused',
+    operation: 'sign_in_saved',
+    seed: withALiveLease,
+    input: { login: '' },
+    expect: {
+      outcome: 'refused',
+      code: 'signin.saved_login_ticket',
+      rule: 'signin.saved_login_ticket',
     },
   },
   {

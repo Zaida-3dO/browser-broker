@@ -1,4 +1,10 @@
-import { updateSweptTabs, type ArbitrationOutcome, type ArbitrationScope } from '../arbitration.ts';
+import {
+  recordTabCloseFailed,
+  recordTabClosed,
+  updateSweptTabs,
+  type ArbitrationOutcome,
+  type ArbitrationScope,
+} from '../arbitration.ts';
 import type {
   ActionRequest,
   BrowserId,
@@ -14,10 +20,13 @@ import type {
 // that can drift.
 import {
   actAttached,
+  AttachedBrowserSession,
   evaluateAttached,
   hostOf,
   type AttachedActContext,
+  type SavedLoginAnswer,
 } from '../../browser/attached.ts';
+import { openTicket, spendTicket, type UsedTickets } from '../../secrets/ticket.ts';
 import { resolveActSites, type ActSiteInput } from '../../config/act-sites.ts';
 import {
   decide as gateDecide,
@@ -1278,6 +1287,206 @@ export function decideAct(scope: ArbitrationScope, input: ActInput): Arbitration
     ),
     afterCommit: work.afterCommit,
   };
+}
+
+/* ───────────────────────── saved login (§3.8b) ───────────────────────── */
+
+/** What a caller is refused with after the step closed its tab. */
+const CLOSED_FOR_PASSWORD =
+  'A saved password could not be cleared from this lease’s page, so the tab was closed (or, where it would not close, is for a person to close) and the lease was ended. Claim again to get a fresh tab.';
+
+/**
+ * Write down a tab the saved-login step closed: its row ends like any closed
+ * tab's, and its lease with it, since a lease is one tab (§2.3).
+ */
+function endClosedTab(
+  db: ArbitrationScope['db'],
+  event: {
+    readonly adapter: ArbitrationScope['adapter'];
+    readonly claimId: string;
+    readonly tabId: string;
+    readonly sessionId: string;
+    readonly browserId: string;
+  },
+  closed: boolean,
+): void {
+  const at = new Date().toISOString();
+  updateSweptTabs(db, [event], at);
+  (closed ? recordTabClosed : recordTabCloseFailed)(db, event.tabId, at);
+  db.prepare(
+    `UPDATE claims
+        SET state = 'revoked', revoke_reason = ?, ended_at = ?, updated_at = ?
+      WHERE id = ? AND state = 'active'`,
+  ).run(CLOSED_FOR_PASSWORD, at, at, event.claimId);
+  append(db, {
+    kind: 'tab_closing',
+    outcome: 'allow',
+    ...event,
+    detail: { why: 'a saved password could not be cleared from the page' },
+  });
+}
+
+export interface SavedLoginInput extends TabOperationInput {
+  /** The label of the login the caller asked for. */
+  readonly login: unknown;
+  /** The sealed login. Never written to a row, a detail or a message. */
+  readonly ticket: unknown;
+  /** The owner-grant secret a ticket's key is derived from. */
+  readonly grantSecret: string | undefined;
+  /** The tickets this process has already accepted. */
+  readonly usedTickets: UsedTickets;
+}
+
+export interface SavedLoginResult extends TabOperationResult {
+  /** What the step came to; absent when it was refused or no page was driven. */
+  readonly outcome?: SavedLoginAnswer['outcome'];
+  readonly label?: string;
+  readonly username?: string;
+  /** Where the tab is, without query or fragment. */
+  readonly url?: string;
+  /** Set when the tab had to be closed to get the password out of it. */
+  readonly tabClosed?: true;
+  /** Set when that close failed: the password is still in the page. */
+  readonly notCleared?: true;
+}
+
+/**
+ * `sign_in_saved` (§3.8b) — sign in on this lease's attached tab with a saved
+ * login that arrives sealed.
+ *
+ * What can be decided without the page is decided here, before anything is
+ * written; what needs the page is the session's (`browser/signin-flow.ts`),
+ * and a refusal there writes its own `deny` row.
+ */
+export function decideSavedLogin(
+  scope: ArbitrationScope,
+  input: SavedLoginInput,
+): ArbitrationOutcome<SavedLoginResult> {
+  const wanted = typeof input.login === 'string' ? input.login.trim() : '';
+  if (wanted === '' || wanted.length > 128) {
+    throw new PageRefusal(
+      'signin.saved_login_ticket',
+      'Name the saved login to use, as "login": its label, 1 to 128 characters.',
+    );
+  }
+  const { lease, tab, expiresAt } = admit(scope, input, 'act');
+  if (browserKind(scope, tab.browserId) !== 'attached') {
+    throw new PageRefusal(
+      'signin.saved_login_attached',
+      'A saved login is used only on an attached browser. On this service\'s own browsers, use browser_sign_in with action "request" and let a person sign in.',
+    );
+  }
+  if (input.ticket === undefined || input.ticket === '') {
+    throw new PageRefusal(
+      'signin.saved_login_ticket',
+      'This step needs a login ticket, which the app holding your saved logins adds to the call itself; do not write one. None arrived, so either no app here holds saved logins or it did not recognise the call. Ask the person to sign in instead (action "request").',
+    );
+  }
+  const nowSeconds = Math.floor(Date.now() / 1_000);
+  const opened = openTicket(input.ticket, {
+    grantSecret: input.grantSecret,
+    leaseKey: input.key,
+    nowSeconds,
+  });
+  if (!opened.ok) {
+    throw new PageRefusal(
+      'signin.saved_login_ticket',
+      `The login ticket was not accepted: ${opened.reason}. Nothing was typed.`,
+    );
+  }
+  const { login } = opened;
+  if (login.label.toLowerCase() !== wanted.toLowerCase()) {
+    throw new PageRefusal(
+      'signin.saved_login_ticket',
+      'The login ticket is for a different login than the one asked for. Nothing was typed.',
+    );
+  }
+  if (!spendTicket(input.usedTickets, login, nowSeconds)) {
+    throw new PageRefusal(
+      'signin.saved_login_ticket',
+      'This login ticket has been used already, and each is good once. Nothing was typed.',
+    );
+  }
+
+  const detail = { action: 'saved_login', login: login.label };
+  const event = {
+    adapter: scope.adapter,
+    claimId: lease.claimId,
+    tabId: tab.tabId,
+    sessionId: lease.sessionId,
+    browserId: tab.browserId,
+  } as const;
+  append(scope.db, { kind: 'act', outcome: 'allow', ...event, detail });
+
+  let answer: SavedLoginAnswer | undefined;
+  const work = afterCommitWork(
+    scope,
+    input,
+    tab,
+    async (session, page) => {
+      try {
+        if (!(session instanceof AttachedBrowserSession)) {
+          throw new BrokerError(
+            'signin.saved_login_attached',
+            'A saved login is used only on an attached browser.',
+          );
+        }
+        answer = await session.signInSaved(
+          page,
+          login,
+          (origin) => {
+            // From here the tab has received a secret: its reads are scrubbed
+            // and `evaluate` is refused on it for the rest of the lease.
+            recordSecretsRequested(scope.db, tab.tabId, [login.label]);
+            append(scope.db, {
+              kind: 'secret_filled',
+              outcome: 'allow',
+              ...event,
+              detail: { name: login.label, origin, field: 'password' },
+            });
+          },
+          // The tab was closed to get the password out of it.
+          (closed) => endClosedTab(scope.db, event, closed === 'closed'),
+        );
+        if (answer.url !== undefined) {
+          scope.db
+            .prepare<{ url: string; id: string }, void>(
+              'UPDATE tabs SET last_url = @url WHERE id = @id',
+            )
+            .run({ url: answer.url, id: tab.tabId });
+        }
+      } catch (error) {
+        if (error instanceof BrokerError) {
+          append(scope.db, {
+            kind: 'act',
+            outcome: 'deny',
+            guard: error.rule,
+            ...event,
+            detail,
+          });
+        }
+        throw error;
+      }
+    },
+    lease.claimId,
+  );
+
+  const value: SavedLoginResult = withPageDriven(
+    { claimId: lease.claimId, tabId: tab.tabId, expiresAt },
+    work,
+  );
+  const reported = {
+    outcome: () => answer?.outcome,
+    label: () => (answer === undefined ? undefined : login.label),
+    username: () => (answer === undefined ? undefined : login.username),
+    url: () => answer?.url,
+    tabClosed: () => answer?.tabClosed,
+    notCleared: () => answer?.notCleared,
+  };
+  for (const [name, get] of Object.entries(reported)) {
+    Object.defineProperty(value, name, { get, enumerable: true });
+  }
+  return { value, afterCommit: work.afterCommit };
 }
 
 export interface ReadInput extends TabOperationInput {

@@ -23,6 +23,9 @@ import {
   decideDownload,
   decideEvaluate,
   decideNavigate,
+  decideSavedLogin,
+  type SavedLoginInput,
+  type SavedLoginResult,
   decideRead,
   decideTabReplace,
   type ActInput,
@@ -356,6 +359,13 @@ function finishSignInHandler(
  * duration the caller was already told about. A settings argument they did
  * not use would invite exactly the re-read §6.3 forbids.
  */
+function savedLoginHandler(
+  scope: ArbitrationScope,
+  input: SavedLoginInput,
+): ArbitrationOutcome<SavedLoginResult> {
+  return decideSavedLogin(scope, input);
+}
+
 function navigateHandler(
   scope: ArbitrationScope,
   input: NavigateInput,
@@ -495,6 +505,11 @@ export const ARBITRATION_OPERATIONS = {
     summary:
       'Ask a person to sign in on the tab this lease already holds, exempting only that lease.',
     handler: requestSignInHandler,
+  },
+  sign_in_saved: {
+    kind: 'act',
+    summary: 'Sign in on an attached tab with a saved login that arrives sealed.',
+    handler: savedLoginHandler,
   },
   sign_in_done: {
     kind: 'browser_signin_ended',

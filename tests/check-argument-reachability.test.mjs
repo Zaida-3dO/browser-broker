@@ -238,14 +238,15 @@ describe('the folded-tool parsing cannot drop an action silently', () => {
     // attributed to `sign_in` alone, so what the `done` branch reads was
     // never checked.
     const tools = readFileSync(TOOLS_SOURCE, 'utf8');
-    const anchor = "actions: { request: 'sign_in', done: 'sign_in_done' },";
+    const anchor =
+      "actions: { request: 'sign_in', done: 'sign_in_done', saved_login: 'sign_in_saved' },";
     assert.ok(
       tools.includes(anchor),
       'the seed cannot find the actions map to widen — update the seed, do not delete this test',
     );
     const widened = tools.replace(
       anchor,
-      "actions: { request: 'sign_in', 'two-step': 'sign_in_done', step2: 'sign_in_done' },",
+      "actions: { request: 'sign_in', 'two-step': 'sign_in_done', step2: 'sign_in_done', saved_login: 'sign_in_saved' },",
     );
     const declarations = declaredToolArguments(widened);
     const attributed = (operation, name) =>
@@ -290,7 +291,8 @@ describe('the folded-tool parsing cannot drop an action silently', () => {
     // it carries would leave the census silently; this throws rather than
     // reporting green over a map it cannot read.
     const tools = readFileSync(TOOLS_SOURCE, 'utf8');
-    const anchor = "actions: { request: 'sign_in', done: 'sign_in_done' },";
+    const anchor =
+      "actions: { request: 'sign_in', done: 'sign_in_done', saved_login: 'sign_in_saved' },";
     assert.ok(
       tools.includes(anchor),
       'the seed cannot find the actions map to break — update the seed, do not delete this test',

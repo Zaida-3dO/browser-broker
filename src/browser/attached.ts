@@ -159,6 +159,8 @@ export interface SavedLoginAnswer {
   readonly url?: string;
   /** Set when the password could not be cleared from the page and the tab was closed. */
   readonly tabClosed?: true;
+  /** Set when it could not be cleared and the tab would not close: a person must close it. */
+  readonly notCleared?: true;
 }
 
 /** The path of a page address: no query and no fragment, which can carry tokens. */
@@ -574,7 +576,8 @@ export interface AttachedSessionOptions {
   readonly evaluateMs?: number;
   /**
    * What removes a saved login's password from this session's outputs;
-   * {@link scrubberFor} unless a test replaces it to show the leak it stops.
+   * {@link scrubberFor}; a test hands in one that removes nothing, to show the
+   * leak it stops.
    */
   readonly scrubber?: (values: readonly string[]) => (text: string) => string;
   /** The waits of the saved-login step, over its defaults. */
@@ -2681,15 +2684,18 @@ export class AttachedBrowserSession implements BrowserSession {
   /**
    * The one secret scope this session accepts: names of saved logins it holds
    * for this very tab, which it scrubs itself. A tab marked as having received
-   * one whose value is no longer held is refused rather than read unscrubbed.
+   * one whose value is not held is refused rather than read unscrubbed.
    */
   #admitSecrets(tab: TabHandle, secrets: SecretScope | undefined): void {
     if (secrets === undefined) return;
     const held = this.#held.get(tab.driverTabId);
-    if (held !== undefined && secrets.received.every((name) => held.has(name))) return;
+    const { received } = secrets;
+    if (held !== undefined && received.length > 0 && received.every((name) => held.has(name))) {
+      return;
+    }
     throw new AttachedError(
       'attached.no_secrets',
-      'A secret scope reached an attached browser. Secrets are typed into fields and scrubbed from what a tab returns, and both halves belong to a browser this service writes to — which this one never is. The scope was never resolved. A tab that was given a saved login whose value is no longer held is not read at all: release the lease and claim again.',
+      'A secret scope reached an attached browser. Secrets are typed into fields and scrubbed from what a tab returns, and both halves belong to a browser this service writes to — which this one never is. The scope was never resolved. A tab that was given a saved login whose value is not held is not read at all: release the lease and claim again.',
     );
   }
 
@@ -2705,6 +2711,7 @@ export class AttachedBrowserSession implements BrowserSession {
     tab: TabHandle,
     login: SavedLoginValue,
     onTyping: (origin: string) => void,
+    onClosed: (outcome: TabCloseOutcome) => void = () => undefined,
   ): Promise<SavedLoginAnswer> {
     return this.#guarded(async () => {
       this.#requireOurs(tab);
@@ -2737,14 +2744,26 @@ export class AttachedBrowserSession implements BrowserSession {
             this.#held.set(tab.driverTabId, held);
             onTyping(origin);
           },
-          closeTab: async () => {
-            await this.closeTab(tab);
+          closeTab: async (withinMs) => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const closing = this.closeTab(tab);
+            closing.catch(() => undefined);
+            const outcome = await Promise.race([
+              closing,
+              new Promise<'refused'>((resolve) => {
+                timer = setTimeout(() => resolve('refused'), withinMs);
+              }),
+            ]).catch(() => 'refused' as const);
+            clearTimeout(timer);
+            onClosed(outcome);
+            return outcome !== 'refused';
           },
           ...(this.#signInTimings === undefined ? {} : { timings: this.#signInTimings }),
         },
       );
       this.#disturbedAt = Date.now();
       if (result.tabClosed) return { outcome: result.outcome, tabClosed: true };
+      if (result.notCleared) return { outcome: result.outcome, notCleared: true };
       const at = new URL(page.url());
       return { outcome: result.outcome, url: this.#scrub(`${at.origin}${at.pathname}`) };
     });
