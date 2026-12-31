@@ -35,42 +35,86 @@ function markupSpellings(text: string): string[] {
 }
 
 /**
- * One character as an address may carry it: itself, or its bytes
- * percent-encoded, in either case.
+ * A value longer than this is looked for in its whole spellings only: no
+ * password is so long, and a page could fill a field to slow every read.
+ */
+const LONGEST_IN_ADDRESS = 1024;
+
+/** The one byte an older page writes for each character it has beyond ASCII. */
+const OLDER_BYTES = new Map(
+  Array.from({ length: 128 }, (_, at): [string, number] => [
+    new TextDecoder('windows-1252').decode(Uint8Array.of(at + 128)),
+    at + 128,
+  ]),
+);
+
+/** Bytes percent-encoded, in either case, up to three times over. */
+function percentForms(bytes: Iterable<number>): string[] {
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0'));
+  return ['%', '%25', '%2525'].flatMap((percent) =>
+    [hex, hex.map((digits) => digits.toUpperCase())].map((digits) =>
+      digits.map((pair) => percent + pair).join(''),
+    ),
+  );
+}
+
+/** A text with what `only` matches percent-encoded, in each of those ways. */
+function escapedForms(text: string, only: RegExp): string[] {
+  const parts = text
+    .split(only)
+    .map((part, at) => (at % 2 === 0 ? [part] : percentForms(Buffer.from(part))));
+  const ways = Math.max(...parts.map((forms) => forms.length));
+  return Array.from({ length: ways }, (_, way) =>
+    parts.map((forms) => forms[way] ?? forms[0] ?? '').join(''),
+  );
+}
+
+/**
+ * One character as an address may carry it: itself, or percent-encoded.
  *
  * Which characters are escaped depends on who wrote the address (a script, a
  * form, the browser's parser over either), on the part it is in and on the
  * browser, and one address may mix them: `encodeURIComponent` leaves an
  * apostrophe that the browser then escapes. So each character is matched on
  * its own, whatever became of its neighbours. An address inside another is
- * escaped again, and one inside markup, JSON or YAML as that writes it.
+ * escaped again, one inside markup or YAML as that writes it, and one may
+ * hold JSON, or JSON within JSON, whose own escapes are then escaped.
  */
 function addressForms(character: string): string[] {
-  const escaped = (one: string): string[] => {
-    const bytes = [Buffer.from(one)];
-    // A page in an older encoding escapes its own bytes.
-    if (/[\u0080-\u00ff]/u.test(one)) bytes.push(Buffer.from(one, 'latin1'));
-    return ['%', '%25', '%2525'].flatMap((percent) =>
-      bytes.flatMap((of) => {
-        const hex = [...of].map((byte) => percent + byte.toString(16).padStart(2, '0')).join('');
-        return [hex, hex.toUpperCase()];
-      }),
-    );
-  };
+  const older = OLDER_BYTES.get(character);
+  const forms = [
+    character,
+    ...percentForms(Buffer.from(character)),
+    ...(older === undefined ? [] : percentForms([older])),
+  ];
+  const json = JSON.stringify(character).slice(1, -1);
+  const unit = character.charCodeAt(0).toString(16).padStart(4, '0');
+  // Any character may be written by its number; some writers do it to `&` or `'`.
+  const inJson = /[a-z0-9]/iu.test(character)
+    ? []
+    : [json, JSON.stringify(json).slice(1, -1), `\\u${unit}`, `\\u${unit.toUpperCase()}`];
+  if (character === '/') inJson.push('\\/');
+  for (const text of inJson) {
+    // The backslash escaped with the rest, left alone, or made a slash.
+    forms.push(text, ...escapedForms(text, /([^a-z0-9])/iu));
+    const others = escapedForms(text, /([^\\a-z0-9])/iu);
+    forms.push(...others, ...others.map((form) => form.replace(/\\/gu, '/')));
+  }
+  if (/[^\0-\x7f]/u.test(character) && character.length === 1) {
+    // What the old `escape()` writes.
+    forms.push(`%u${unit}`, `%u${unit.toUpperCase()}`);
+  }
   const others: Record<string, string[]> = {
-    ' ': ['+', ...escaped('+')],
-    '\\': ['\\\\', '/', ...escaped('/')],
-    '&': ['&amp;'],
-    '<': ['&lt;'],
-    '>': ['&gt;'],
-    '"': ['&quot;', '\\"'],
-    "'": ['&#39;', "''"],
-    // The address parser drops these.
-    '\t': [''],
-    '\n': [''],
-    '\r': [''],
+    ' ': ['+', ...percentForms(Buffer.from('+'))],
+    '\\': ['/', ...percentForms(Buffer.from('/'))],
+    '\n': percentForms(Buffer.from('\r\n')),
+    '&': ['&amp;', '&#38;'],
+    '<': ['&lt;', '&#60;'],
+    '>': ['&gt;', '&#62;'],
+    '"': ['&quot;', '&#34;', '&#x22;'],
+    "'": ['&#39;', '&#x27;', '&apos;', "''"],
   };
-  return [character, ...escaped(character), ...(others[character] ?? [])];
+  return [...new Set([...forms, ...(others[character] ?? [])])];
 }
 
 /**
@@ -112,7 +156,7 @@ function textsOf(value: string): string[] {
 /** The values as {@link reach} takes them; one too short would blank ordinary text. */
 function inAddresses(values: readonly string[]): string[][][] {
   return [...new Set(values.flatMap(textsOf))]
-    .filter((text) => text.length >= SHORTEST_OTHER_SPELLING)
+    .filter((text) => text.length >= SHORTEST_OTHER_SPELLING && text.length <= LONGEST_IN_ADDRESS)
     .map((text) => [...text].map(addressForms));
 }
 

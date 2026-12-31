@@ -260,11 +260,30 @@ test('an address is scrubbed whichever of its characters were escaped, and by wh
     assert.equal(scrub(written), `?p=${REDACTION_MARK}`, what);
     assert.equal(withoutCutValue(written.slice(0, 14), [value]), `?p=${REDACTION_MARK}`, what);
   }
+  // What the address holds is itself JSON, once or twice over, or older than UTF-8.
+  const core = 'CORExy9';
+  const odd = `K"q\\7'é€ ${core}`;
+  const json = JSON.stringify({ p: odd });
+  for (const [what, written] of [
+    ['JSON', encodeURIComponent(json)],
+    ['JSON left to the browser', new URL(`?d=${json}`, 'https://example.com/').search],
+    ['JSON in a path', new URL(`a/${json}`, 'https://example.com/').pathname],
+    ['JSON by a form', new URLSearchParams({ d: json }).toString()],
+    ['JSON in JSON', encodeURIComponent(JSON.stringify({ body: json }))],
+    ['JSON in an address in an address', encodeURIComponent(encodeURIComponent(json))],
+    ['JSON in ASCII', encodeURIComponent(json.replace('é', '\\u00e9').replace('€', '\\u20AC'))],
+    ['JSON made safe for markup', json.replace("'", '\\u0027').replace('é', '\\u00e9')],
+    ['escape()', encodeURIComponent(odd).replace('%C3%A9', '%E9').replace('%E2%82%AC', '%u20AC')],
+    ['windows-1252', encodeURIComponent(odd).replace('%C3%A9', '%E9').replace('%E2%82%AC', '%80')],
+    ['markup', odd.replace('"', '&#34;').replace("'", '&apos;')],
+  ] as const) {
+    assert.ok(written.includes(core), 'a control: it is there to be found');
+    assert.ok(!scrubberFor([odd])(written).includes(core), what);
+  }
   // Nothing of either is left where two values overlap.
   assert.equal(scrubberFor(['xabc', 'bcdefg'])('-xabcdefg-'), `-${REDACTION_MARK}-`);
   assert.equal(scrubberFor(["abcd'ef", 'abcd'])('?p=abcd%27ef'), `?p=${REDACTION_MARK}`);
-  // A value that is mostly what an address drops or shares with ordinary text.
-  assert.equal(scrubberFor(['a\t\t\t\t'])('a cat'), 'a cat');
+  assert.equal(scrubberFor(['in\nto'])('into the'), 'into the');
 });
 
 test('the spellings a snapshot, a serialised page and an address write are removed', () => {
