@@ -2638,9 +2638,7 @@ export class AttachedBrowserSession implements BrowserSession {
     for (const tab of this.#bridge.tabs()) {
       if (tab.id !== undefined) this.#seenTabs.add(tab.id);
     }
-    const pages = this.#context
-      .pages()
-      .filter((page) => !page.isClosed() && !this.#gone.has(page));
+    const pages = this.#context.pages().filter((page) => !page.isClosed() && !this.#gone.has(page));
     const unbound = pages.filter((page) => this.#identified.get(page) === undefined);
     if (unbound.length === 0) return;
 
