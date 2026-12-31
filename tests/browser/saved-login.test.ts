@@ -166,6 +166,11 @@ test('refused before the password is typed', { skip }, async () => {
     ],
     ['a base that opens another tab', `<base target="_blank">${BOTH()}`, /other than this tab/u],
     [
+      "a base behind one that is not a page's own",
+      `<svg><base target="_self"></base></svg><base target="other">${BOTH()}`,
+      /other than this tab/u,
+    ],
+    [
       'cross-origin formaction',
       `<form action="/done" method="post">${EMAIL}${PASS}<button formaction="${away}">Sign in</button></form>`,
       /button sends to an address/u,
@@ -344,6 +349,12 @@ test('the outcomes, and no field keeps the password', { skip }, async () => {
         '<script>document.querySelector("form").onsubmit=(e)=>{e.preventDefault();e.target.password.value=""}</script>',
       'wrong_password',
       0,
+    ],
+    [
+      'the form back empty at its own address, with nothing said',
+      BOTH('', 'action="" method="post"'),
+      'unclear',
+      1,
     ],
     [
       'a slow page',
@@ -536,11 +547,21 @@ test('neither value goes into an address, however the form is written', { skip }
       `<form action="/step2">${EMAIL}<button>Next</button></form>`,
     ],
     ['a page that never finishes loading', BOTH() + image],
+    [
+      'a script that attaches late on the password page',
+      `<form action="/late-step" method="post">${EMAIL}<button>Next</button></form>`,
+    ],
   ];
   const site = await loginSite(
     Object.fromEntries([
       ...rows.map(([, body], at): [string, string] => [`/g${String(at)}`, html(body)]),
       ['/kept', html('<h1>Welcome</h1>')],
+      [
+        '/late-step',
+        html(
+          `<form action="" method="post">${PASS}<button>Sign in</button></form><script async src="/late.js"></script>`,
+        ),
+      ],
     ]),
   );
   try {
@@ -739,20 +760,24 @@ test(
         }
       }
 
-      // A tab whose debugging ended may still be open, so its value is kept.
-      const run = await open(`${site.origin}/both`);
-      try {
-        await run.signIn([site.origin]);
-        await run.live.pageOf(run.tab.driverTabId).close();
-        assert.equal(await run.live.session.closeTab(run.tab), 'not_found');
-        const other = await run.live.session.openTab();
-        await assert.rejects(
-          run.live.session.evaluate(other, '1'),
-          (error: unknown) =>
-            error instanceof AttachedError && error.rule === 'evaluate.secret_tab',
-        );
-      } finally {
-        await run.live.close();
+      // A tab the bridge still lists may be open without its debugging, so its
+      // value is kept. One the person closed takes its value with it.
+      for (const listed of [true, false]) {
+        const run = await open(`${site.origin}/both`);
+        try {
+          await run.signIn([site.origin]);
+          await run.live.pageOf(run.tab.driverTabId).close();
+          if (listed) run.live.stillListed(run.tab.driverTabId);
+          assert.equal(await run.live.session.closeTab(run.tab), 'not_found');
+          const other = await run.live.session.openTab();
+          const rule = await run.live.session.evaluate(other, '1').then(
+            () => undefined,
+            (error: unknown) => (error instanceof AttachedError ? error.rule : String(error)),
+          );
+          assert.equal(rule === 'evaluate.secret_tab', listed, `listed: ${String(listed)}`);
+        } finally {
+          await run.live.close();
+        }
       }
     } finally {
       await site.close();

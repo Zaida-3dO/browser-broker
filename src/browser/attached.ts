@@ -1208,8 +1208,15 @@ export class AttachedBrowserSession implements BrowserSession {
   async closeTab(tab: TabHandle): Promise<TabCloseOutcome> {
     const outcome = await this.#closeTabNow(tab);
     // The page is gone, and a saved login's password goes with it. A tab that
-    // was not found may only have lost its debugging session, so it is kept.
-    if (outcome === 'closed') this.#held.delete(tab.driverTabId);
+    // was not found may only have lost its debugging session: while the bridge
+    // still lists it, its value is kept.
+    const tabId = tabIdOf(tab.driverTabId);
+    if (
+      outcome === 'closed' ||
+      (outcome === 'not_found' && (tabId === undefined || !this.#bridge.isOurs(tabId)))
+    ) {
+      this.#held.delete(tab.driverTabId);
+    }
     return outcome;
   }
 

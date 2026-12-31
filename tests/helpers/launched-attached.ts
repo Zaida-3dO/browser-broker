@@ -26,6 +26,8 @@ export interface LaunchedAttached {
   readonly context: BrowserContext;
   /** The page behind one of the session's tab handles. */
   pageOf(driverTabId: string): Page;
+  /** Keep a closed tab on the bridge's list, as one that only lost its debugging is. */
+  stillListed(driverTabId: string): void;
   close(): Promise<void>;
 }
 
@@ -64,6 +66,7 @@ export async function launchedAttached(
     void register(page).catch(() => undefined);
   });
 
+  const listed = new Set<number>();
   const open = (): Tab[] => tabs.filter((tab) => !tab.page.isClosed());
   const find = (id: number): Tab => {
     const tab = open().find((candidate) => candidate.id === id);
@@ -73,7 +76,7 @@ export async function launchedAttached(
   const bridge = {
     cdpEndpoint: 'ws://127.0.0.1:1/cdp',
     tabs: () => open().map((tab) => ({ id: tab.id, url: tab.page.url() })),
-    isOurs: (id: number) => open().some((tab) => tab.id === id),
+    isOurs: (id: number) => listed.has(id) || open().some((tab) => tab.id === id),
     isOursByTargetId: () => false,
     extensionConnected: () => true,
     on: () => () => undefined,
@@ -93,6 +96,7 @@ export async function launchedAttached(
   return {
     session,
     context,
+    stillListed: (driverTabId) => void listed.add(Number(driverTabId.slice(4))),
     pageOf: (driverTabId) => find(Number(driverTabId.slice(4))).page,
     close: async () => {
       await connection.close();

@@ -341,15 +341,15 @@ export function signInInPage(command: SignInCommand): unknown {
     if (override !== null && !origins.includes(resolve(override))) {
       return 'the button sends to an address this login is not for';
     }
-    const base = query(doc, 'base[target]')[0];
+    // Every one that names another window counts: which of them the browser
+    // takes depends on more than their order.
+    const elsewhere = (name: string): boolean =>
+      !['', '_self', '_top', '_parent'].includes(name.toLowerCase());
+    const bases = query(doc, 'base[target]').map((base) => attr(base, 'target') ?? '');
     // Not trimmed: a browser takes a padded name for another window's.
-    const target = (
-      attr(button, 'formtarget') ??
-      attr(form, 'target') ??
-      (base ? attr(base, 'target') : null) ??
-      ''
-    ).toLowerCase();
-    if (!['', '_self', '_top', '_parent'].includes(target)) {
+    const target =
+      attr(button, 'formtarget') ?? attr(form, 'target') ?? bases.find(elsewhere) ?? '';
+    if (elsewhere(target)) {
       return 'the form opens its answer somewhere other than this tab';
     }
     return null;

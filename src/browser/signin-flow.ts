@@ -173,6 +173,7 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
       if (state === undefined) continue;
       if (state.humanCheck) return 'human_check';
       if (state.passwordShown) {
+        await awaitLoaded();
         requireAllowed();
         const found = await call<ScanAnswer>({ op: 'scan', phase: 'second', origins }, deadline);
         if (found.found === 'password' || found.found === 'both') {
@@ -216,9 +217,11 @@ export async function runSignIn(page: SignInPage, request: SignInRequest): Promi
       left = gone && !newError ? left + 1 : 0;
       if (left >= 3) return 'signed_in';
       if (newError) return 'wrong_password';
-      // A fresh document with the form back and nothing in it.
+      // A fresh document with the form back and nothing in it. At the address
+      // it was sent from and with nothing said, the page may only have been
+      // pressed before its script was listening, which is not the password's fault.
       emptyAgain = state.ready && !state.sameDocument && state.passwordEmpty ? emptyAgain + 1 : 0;
-      if (emptyAgain >= 3) return 'wrong_password';
+      if (emptyAgain >= 3) return startPaths.has(state.at) ? 'unclear' : 'wrong_password';
     }
     // Emptied in place and still so when the wait ran out.
     return last?.ready === true && last.passwordEmpty ? 'wrong_password' : 'unclear';
