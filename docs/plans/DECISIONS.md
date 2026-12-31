@@ -3414,3 +3414,30 @@ instead of a second one beside it.
 
 Rejected: shipping a changed extension that merges groups by title. It moves the fix into something
 the operator must install by hand in every profile and keep in step with the upstream one.
+
+## 13v. A saved login is signed in by the service, from a sealed ticket (2026-12-31)
+
+A caller should be able to sign in to a shop on a person's browser without ever holding the password.
+The app that keeps the logins seals one into a ticket under the owner-grant secret it already shares,
+bound to the lease, one minute, once; the service opens it and does the whole step (§3.8b). Nothing
+new listens, and whatever forwards the call sees only ciphertext.
+
+**The step is one fixed order, not a use of `act`.** The acting verbs keep refusing password fields.
+Fields are filled and the button pressed inside an isolated world by one function that holds the
+elements it found: a reference or a selector resolved again could land on another element, and keys
+typed land on whatever holds focus. A refusal is always preferred to a guess about which form,
+field or button is meant.
+
+**A refusal means nothing was typed.** The app holding the logins stops using one that keeps failing,
+so that an account is not locked; it can only count attempts if an attempt is never reported as a
+refusal. Once the username or password may have reached the page the answer is an outcome.
+
+**The value stays in memory for as long as the tab does**, so the outputs can be scrubbed of it, and
+whatever cannot be scrubbed (a picture showing it, a file, an expression's result) is refused.
+Scrubbing is by exact match over every value the browser's session holds, because tabs paired by
+position can be swapped.
+
+Rejected: a resolver command the service runs (it would answer any lease asking by name, on every
+read); painting over fields in a capture (an attached page is never written to for a picture);
+keeping the value in the store (the store holds names only).
+

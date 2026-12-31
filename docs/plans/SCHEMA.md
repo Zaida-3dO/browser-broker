@@ -1523,7 +1523,7 @@ not anything calls it, so surface area is a standing tax and the list is short o
 | 8 | `browser_evaluate` | Evaluate an expression in the page and get its value. One optional argument, `owner_grant`, carries an operator-side retry of an owner-approved expression on an attached lease: on one, an expression runs only on a listed site and only with the owner's approval of that exact text (§13q); an agent has nothing to put in it. |
 | 9 | `browser_capture` | Take a picture — **and, if you name an earlier capture, the difference from it.** Returns paths, never the image. |
 | 10 | `browser_download` | **Fetch a file this page links** — with the page's own credentials, inside the page — and keep it as an artifact of the lease. Returns a name, a path and a digest, **never the bytes** (§3.18). |
-| 11 | `browser_sign_in` | **Hit a login wall? Ask, on the tab you already hold** (§5.5.2). Your lease and your tab survive the wait. **`action` is `request` (ask) or `done` (the person confirmed: give the browser back, keeping this lease and its tab).** |
+| 11 | `browser_sign_in` | **Hit a login wall? Ask, on the tab you already hold** (§5.5.2). Your lease and your tab survive the wait. **`action: "saved_login"` signs in with a saved login on an attached browser (§3.8b)**; otherwise **`action` is `request` (ask) or `done` (the person confirmed: give the browser back, keeping this lease and its tab).** |
 | 12 | `browser_doctor` | **Why is the browser not working?** Every precondition, reported separately with its remedy. **No lease needed, and it only looks** (§3.17). |
 | 13 | `browser_profile_sessions` | **Does the signed-in profile hold a live session for this site?** Ask before navigating — navigating a stale profile wipes the leftovers. **No lease, no browser started, nothing written; names, hosts, expiries and flags, never values** (§3.19). |
 
@@ -2208,6 +2208,45 @@ narrow:
   instruction, not against a hostile page the secret was bound to.
 - **A short value scrubs broadly.** Removal is by exact match, so a very short secret is removed
   wherever its characters appear in an output.
+
+### 3.8b A saved login, on an attached browser
+
+The one password an attached browser is ever given. An app that keeps a person's logins shares the
+owner-grant secret, and adds a sealed **ticket** to a `browser_sign_in` call with `action:
+"saved_login"` and `login` (the login's label). The caller never holds the password.
+
+**The ticket** is `v1.<nonce>.<sealed>`, base64url without padding: a 12-byte nonce, and AES-256-GCM
+ciphertext followed by its 16-byte tag. The key is HMAC-SHA256 of `saved-login ticket v1` under the
+grant secret; the associated data is `saved-login|v1|` and the lease key. The plain text is JSON:
+`id` (32 hex), `iat` (unix seconds), `origins`, `label`, `username`, `password`. It is good from
+`iat`-5 to `iat`+60, once per `id` in a process, for that lease; origins are exact, `https` only
+except on loopback. It is never recorded or echoed.
+
+**The step** ends within 45 seconds. Fields are filled and the button pressed by one function in an
+isolated world, which holds the elements it found and re-checks origin, field and where the form
+sends (`action` and `formaction`, read as attributes) in the same call as each write and press. The
+form must be in the top document (open shadow roots count), with one username field and, at the
+password step, exactly one password field and one submit button that signs in. Anything else is
+refused before the password is typed. The page's host must be on the act list at each step.
+
+**The outcome** is one of `human_check`, `code_needed`, `signed_in`, `wrong_password`, `unclear`,
+asked in that order, with the label, the username and the address without query or fragment. It is
+never retried. **A refusal means nothing was typed**: it carries no outcome and arrives as
+`pageDriven: false` with the rule in `notDrivenReason`. Once the username or password may have reached
+the page, whatever goes wrong is an outcome, `unclear` when nothing better is known. Afterwards every field holding the password is cleared; where that cannot be
+shown, the tab is closed, its row and its lease end (the lease `revoked`, with that reason), and
+`tabClosed` says so; where it will not close, `notCleared` says that instead.
+
+**While the tab is open** the password is held in memory, under the label in `tab_secrets` with a
+`secret_filled` row, and every output of the session — snapshot and `find`, console, network,
+cookies, navigate results, addresses, file names, control names, errors — is scrubbed of every held
+value before it is filtered or written. While one is held: `evaluate` is refused
+(`evaluate.secret_tab`) and downloads too (`download.secret_tab`) anywhere in that browser; a capture
+is refused while a field, attribute or text of the page holds it, open shadow roots and same-origin
+frames included (`capture.secret_shown`); and a tab
+marked as having received one whose value is gone is not read at all. The value is dropped when the
+tab closes. The limits of §3.8a apply: a value the page transforms is not recognised, and text a
+caller types into a page is scrubbed when it equals the password, which tells that caller so.
 
 ### 3.9 `browser_read`
 
@@ -3564,6 +3603,7 @@ the process that started it — and those say so by naming the browser rather th
 | `BROKER_BROWSER_<NAME>_LABEL`, `_USE`, `_ALIASES` | Unset | What a browser is shown as and may be claimed by, when it is the right one (in the tool description, in order of preference), and other names that keep working. One word never names two browsers |
 | `BROKER_ATTACHED_ACT_SITES` | **Empty — acting on an attached browser is off; the read-only posture stands** | A comma-separated list of hosts an attached lease may **act** on: exact hosts, or `*.` wildcards that cover subdomains and **not** the apex. Entries are checked at startup for shape (no scheme, port, path, empty entry or non-host character) so an entry that can never match a navigation refuses there rather than mystifying a lease later. The fence is asked against the address the tab **arrived** at, not the one it was sent to (`DECISIONS.md` §13o). **This list is the floor:** the hosts in `BROKER_ATTACHED_ACT_SITES_FILE` are added to it, and a bad file cannot lower it (§13q) |
 | `BROKER_ATTACHED_ACT_SITES_FILE` | **Unset — the list is exactly `BROKER_ATTACHED_ACT_SITES`** | A path to a file of further act-site hosts, **read again at every decision** — each claim and each act, at every door that asks — so an edit takes effect on the next call with no restart. Its entries are **added** to `BROKER_ATTACHED_ACT_SITES`. One entry per line or comma-separated; `#` starts a comment; blank lines are ignored; each entry is judged by the same rules as the variable (an exact host, or a `*.` wildcard that does not cover its apex). A file that is **missing, unreadable, over 64 KiB, or holds one malformed line contributes nothing at all** — the good lines of a broken file are not taken — and the floor still applies: fail closed, never wider. The first bad line's number is logged once per state of the file. The file is `stat`ed at each decision and re-read only when its modification time, change time or size changed; there is no watcher and no timer. Only the path is read at startup, and a file that does not exist yet is not a startup refusal. **As trusted as the environment**: whoever can write it can widen the fence, so it belongs where the agent cannot write (`DECISIONS.md` §13q) |
+| `BROKER_ATTACHED_ACT_SITES_EXTRA_FILE` | **Unset** | A second file of act-site hosts, for a program that keeps its own list. Read on the same terms as `BROKER_ATTACHED_ACT_SITES_FILE` and **added** to it; each file is judged alone, so a bad one drops only itself. As trusted as the environment |
 | `BROKER_OWNER_GRANT_SECRET` | **Unset — the grant seam is inert, and inert is not permissive** | The signing key for one-time **owner grants**: a token an operator-side caller carries to retry exactly the consequential step the owner approved, signed over `(lease, ref, accessible name, host, issued-at, verb, value digest)` and valid 120 seconds, never ahead-dated beyond a few seconds of clock skew. It is a boundary only where the secret reaches the service by a channel the calling agent cannot read; where it can, the seam is advisory (`DECISIONS.md` §13o). With this unset, **no token ever verifies** — a grant-bearing call answers exactly as one without it, never "allowed because nothing could check it". Carried by the session that verifies against it; written into no row, log line or message (`DECISIONS.md` §13o) |
 | `BROKER_DOWNLOAD_MAX_BYTES` | **8388608 — 8 MiB; a value above 16777216 refuses startup** | The size ceiling for one downloaded file (§3.18), asked at **both** points the bytes cross: the in-page fetch stops streaming past it, and the service re-measures the decoded body before saving anything. The hard **ceiling above the default is the one this design has never needed before** — every other number may be set as high as its type allows, because none of them holds a file. A fetched body travels into the process that arbitrates every lease, so an unbounded ceiling here is not a slow call but an out-of-memory death for the whole service; 16 MiB bounds what one download can cost, and the default is what a linked document, sheet or archive actually weighs (`DECISIONS.md` §13p) |
 | Tab budget | **15** | Total tabs across **both** browsers, and — since a lease is a tab (§2.3) — **the same number as the maximum count of live leases**. No per-browser cap: the scarce thing is page processes and one costs the same in either browser. The keeper tab in each browser is not counted (§3.15). **Provisional** — reasoned from roughly 50–150 MB per idle page process plus two browser processes, so fifteen is one to two gigabytes. **This is the one value also written to the store** (§1.10) |
@@ -3683,6 +3723,12 @@ build.
 | `attached.no_evaluate` | **An expression runs in an attached browser only on a site the act list names, and only with the owner's approval of that exact text** (§13n, §13q) | with the list empty, or the page off it, **with or without a grant**: refused at the service door — as `evaluate`'s own denial, no `evaluate` row, no tab opened, no session asked — against the address the last navigation arrived at, and asked again by the session against the page's own address. The listed-site call without a grant is `attached.needs_owner`; a grant that does not verify is `attached.grant_invalid` (forged, expired, replayed — one char of difference in the expression is forged); one carried where no secret is configured is `attached.no_grant`. The grant is the §13o grant over (lease, empty ref, empty name, host, issued-at, the verb `evaluate`, SHA-256 of the expression exactly as sent), verified and **spent before** the expression runs, and an off-list refusal does not spend it. **Every attached evaluate's ledger rows carry the expression text** (`detail.expression`, beside `expressionBytes`), on the `allow` row and on every `deny` row, bounded by the expression limit; a launched browser's rows carry the byte count only. §13m refuses evaluation on a secret-bearing tab; this holds it to the fence and to a person on a browser whose session belongs to one |
 | `attached.evaluate_timeout` | **An approved expression runs for a bounded time.** Every wait over the bridge is bounded, because an unbounded one holds a lease on a person's own browser | the expression had not finished when the bound ran out. The grant was already spent when it started, so nothing retries it; the page is left as it is, and the caller is told to ask the owner again if the expression should run |
 | `attached.no_secrets` | **A secret scope never reaches an attached session** (§13n) | attached no secrets, **with the scope provably never opened** — the resolve callback is asserted to have run zero times. A secret's only use is typing, and typing never runs here |
+| `signin.saved_login_ticket` | **A saved login arrives sealed, fresh, once, for this lease** (§3.8b) | no ticket, one that does not open, has expired, was used, or is for another login; nothing is typed |
+| `signin.saved_login_attached` | **A saved login is used only on an attached browser** (§3.8b) | refused on the service's own browsers, naming the request to a person |
+| `signin.saved_login_origin` | **A password goes only to an origin the login is for, on a listed host** (§3.8b) | the page is elsewhere, or moved between the two steps; nothing more is typed |
+| `signin.saved_login_form` | **Only one unambiguous sign-in form is filled** (§3.8b) | no form or several, a second password field, a cross-origin target, a field that does not keep the value |
+| `capture.secret_shown` | **No picture while a page shows a saved password** (§3.8b) | refused before the selector is resolved and again after the picture, which is then dropped |
+| `download.secret_tab` | **No file is fetched while a saved password is held** (§3.8b) | a file's bytes cannot be scrubbed |
 | `attached.no_seed` | The session-layer twin of `claim.no_seed_on_attached`: the door exists twice, so reaching his storage would take edits to both files (§13n) | attached no seed, and no navigation to any origin was asked for while deciding it |
 | `attached.no_keeper` | **No keeper tab on a browser this service did not start** (§13n) | attached no keeper — and the assertion reads the call log: `chrome.tabs.create` never crossed, because a blank tab in his window is a write, and the last-tab-closes-the-browser fact the keeper answers for does not apply to a browser he is using |
 | `attached.no_full_page` | **A capture of an attached browser is the viewport the lease is pointed at** (§13n) | attached no full page: a full-page picture reports regions neither the caller nor the owner pointed at. Masks fall under `attached.read_only` — a mask is painted by writing elements into the page |
